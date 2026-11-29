@@ -15,6 +15,7 @@ pub mod llm;
 pub mod openai;
 pub mod prompt;
 pub mod providers;
+pub mod self_update;
 pub mod session;
 pub mod sse;
 pub mod title;

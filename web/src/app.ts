@@ -66,7 +66,10 @@ export class App {
   models: string[] = [];
   effort: Effort = "high";
   version = "";
+  buildId = "";
+  assetHash: string | null = null;
   connected = false;
+  private pendingReload = false;
 
   /** Sessions this page has open (subscribed) or opened read-only, by host and id. */
   views = new Map<string, SessionView>();
@@ -226,6 +229,15 @@ export class App {
     switch (m.type) {
       case "welcome": {
         const reconnect = this.hosts.length > 0;
+        const nextHash = m.asset_hash ?? null;
+        const assetsChanged = this.assetHash !== null && nextHash !== null && nextHash !== this.assetHash;
+        if (nextHash !== null) this.assetHash = nextHash;
+        if (m.build_id) this.buildId = m.build_id;
+        if (assetsChanged || this.pendingReload) {
+          this.pendingReload = false;
+          this.stashDraftsAndReload();
+          return;
+        }
         const was = this.cur.id ? { host: this.hosts[this.cur.host]?.name, id: this.cur.id, readOnly: this.cur.readOnly } : null;
         this.connected = true;
         this.version = m.version;
@@ -269,11 +281,50 @@ export class App {
         this.setFlash(m.reason ? `${h.name}: ${m.reason}` : `lost the connection to ${h.name} — reconnecting…`, true);
         break;
       }
+      case "reload_assets": {
+        if (m.asset_hash && m.asset_hash === this.assetHash) break;
+        if (m.asset_hash) this.assetHash = m.asset_hash;
+        this.setFlash("assets updated — reloading…");
+        this.stashDraftsAndReload();
+        return;
+      }
+      case "restarting": {
+        if (m.scope === "web") this.pendingReload = true;
+        this.setFlash(
+          m.scope === "web"
+            ? "rdsh web is restarting…"
+            : m.scope === "all"
+              ? "restarting all hubs and rdsh web…"
+              : "restarting local hub and rdsh web…",
+        );
+        break;
+      }
       case "error":
         this.setFlash(m.message, true);
         break;
     }
     this.redraw();
+  }
+
+  private draftKey(host: number, id: string): string | null {
+    if (!id) return null;
+    const name = this.hosts[host]?.name ?? "local";
+    return `${name}/${id}`;
+  }
+
+  private stashDraftsAndReload() {
+    const curText = this.prompt.get();
+    if (this.cur.id) {
+      this.cur.draft = curText;
+      const key = this.draftKey(this.cur.host, this.cur.id);
+      if (key && curText) this.platform.stashDraft(key, curText);
+    }
+    for (const v of this.views.values()) {
+      if (v === this.cur || !v.id || !v.draft) continue;
+      const key = this.draftKey(v.host, v.id);
+      if (key) this.platform.stashDraft(key, v.draft);
+    }
+    this.platform.reload();
   }
 
   clearQueues(host?: number) {
@@ -435,6 +486,10 @@ export class App {
       fresh.cur = previous.cur;
       fresh.hasInput ||= previous.hasInput;
       if (!readOnly) fresh.queueEdit = previous.queueEdit;
+    } else if (!readOnly) {
+      const key = this.draftKey(host, snap.session_id);
+      const stashed = key ? this.platform.takeDraft(key) : null;
+      if (stashed) fresh.draft = stashed;
     }
     this.views.set(k, fresh);
     if (makeCurrent || old === this.cur) this.show(fresh);
@@ -444,6 +499,11 @@ export class App {
   show(v: SessionView) {
     if (this.cur !== v) {
       this.cur.draft = this.prompt.get();
+      if (!v.draft && !v.readOnly && v.id) {
+        const key = this.draftKey(v.host, v.id);
+        const stashed = key ? this.platform.takeDraft(key) : null;
+        if (stashed) v.draft = stashed;
+      }
       this.prompt.set(v.draft);
     }
     this.cur = v;
@@ -933,6 +993,30 @@ export class App {
     this.setFlash(`thinking ${this.effort}`);
   }
 
+  restart(target?: "all" | "web") {
+    if (!this.connected) {
+      this.setFlash("not connected to rdsh web", true);
+      return;
+    }
+    if (target === "all") {
+      this.out({ type: "restart", scope: "all" });
+      this.setFlash("restarting all hubs and rdsh web…");
+      return;
+    }
+    if (target === "web") {
+      this.out({ type: "restart", scope: "web" });
+      this.setFlash("restarting rdsh web…");
+      return;
+    }
+    const h = this.hostStore.get(this.cur.host);
+    if (h?.spec.local) {
+      this.out({ type: "restart", scope: "local" });
+      this.setFlash("restarting local hub and rdsh web…");
+    } else {
+      this.request(this.cur.host, { type: "restart" });
+    }
+  }
+
   runCommand(cmd: string) {
     dispatchCommand(cmd, {
       showHelp: () => { this.help = true; },
@@ -946,7 +1030,7 @@ export class App {
         this.out({ type: "add_host", spec });
         this.setFlash(`connecting to ${spec}…`);
       },
-      restartHost: () => { this.request(this.cur.host, { type: "restart" }); },
+      restart: (target) => this.restart(target),
       toggleRail: () => { this.railOpen = !this.railOpen; },
       openFile: (path, line) => this.openFile(path, line),
       changedFiles: () => this.changedFiles(),
