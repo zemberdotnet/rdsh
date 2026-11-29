@@ -15,16 +15,34 @@ use super::{
 };
 use crate::llm::{BoxFuture, ToolSpec};
 
-/// `background` offers `run_in_background` and moves commands that outlive the foreground limit
-/// to a job instead of killing them. Subagents get the plain tool, since their jobs would die
-/// with them.
+/// When `jobs` is set, offers `run_in_background` and moves commands that outlive the foreground
+/// limit to a job instead of killing them. Subagents get the plain tool, since their jobs would
+/// die with them.
 pub struct Bash {
-    pub background: bool,
+    jobs: Option<Arc<jobs::Jobs>>,
+}
+
+impl Bash {
+    /// Foreground-only bash (for subagents and simple tests).
+    pub fn new() -> Self {
+        Self { jobs: None }
+    }
+
+    /// Bash with background job support backed by `jobs`.
+    pub fn with_jobs(jobs: Arc<jobs::Jobs>) -> Self {
+        Self { jobs: Some(jobs) }
+    }
+}
+
+impl Default for Bash {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl Tool for Bash {
     fn guidance(&self) -> Option<&'static str> {
-        Some(if self.background {
+        Some(if self.jobs.is_some() {
             "Check the [exit code N] marker on bash results and investigate failures before moving on. Do not use bash to read, search, or edit files when a dedicated tool does it. Start servers, watchers and other long-running commands with run_in_background; you are told when a job finishes, so do not poll it with sleep. Kill jobs you no longer need with job_kill."
         } else {
             "Check the [exit code N] marker on bash results and investigate failures before moving on. Do not use bash to read, search, or edit files when a dedicated tool does it."
@@ -32,7 +50,7 @@ impl Tool for Bash {
     }
 
     fn spec(&self) -> ToolSpec {
-        if self.background {
+        if self.jobs.is_some() {
             return ToolSpec {
                 name: "bash".into(),
                 description: "Run a command with `bash -c` in the working directory; returns stdout, stderr and the \
@@ -77,7 +95,7 @@ impl Tool for Bash {
                 Ok(t) => t.map(Duration::from_secs),
                 Err(e) => return ToolOutput::err(e),
             };
-            let jobs = ctx.jobs.as_ref().filter(|_| self.background);
+            let jobs = self.jobs.as_ref();
             let background = jobs.is_some() && opt_bool(&args, "run_in_background");
             run_command(&command, ctx, timeout, jobs, background).await
         })
@@ -134,8 +152,19 @@ async fn run_command(
     }
     let deadline = timeout.map(|t| started + t);
     if let (Some(jobs), true) = (jobs, background) {
-        return match jobs.adopt(command, started, child, capture, readers, deadline) {
-            Ok((id, log)) => ToolOutput::ok(format!(
+        return match jobs
+            .adopt(jobs::RunningCommand {
+                command: command.to_owned(),
+                started,
+                child,
+                capture,
+                readers,
+                deadline,
+                mark_initial_read: false,
+            })
+            .await
+        {
+            Ok((id, log, _)) => ToolOutput::ok(format!(
                 "Started background job {id}; output goes to {}. You will be told when it finishes; job_output {id} shows its output so far.",
                 log.display()
             )),
@@ -169,12 +198,19 @@ async fn run_command(
         }
         Waited::Limit => {
             let jobs = jobs.expect("only jobs move commands to the background");
-            let so_far = {
-                let c = capture.lock().unwrap_or_else(|e| e.into_inner());
-                format_output(&c.stdout, &c.stderr)
-            };
-            return match jobs.adopt(command, started, child, capture, readers, deadline) {
-                Ok((id, log)) => ToolOutput::ok(format!(
+            return match jobs
+                .adopt(jobs::RunningCommand {
+                    command: command.to_owned(),
+                    started,
+                    child,
+                    capture,
+                    readers,
+                    deadline,
+                    mark_initial_read: true,
+                })
+                .await
+            {
+                Ok((id, log, so_far)) => ToolOutput::ok(format!(
                     "Still running after {}s, so it continues as background job {id}; the rest of its output goes to {}. You will be told when it finishes.\n{}",
                     limit.as_secs(),
                     log.display(),

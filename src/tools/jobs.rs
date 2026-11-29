@@ -4,15 +4,22 @@
 //! job's end as soon as it finishes (mid-turn, or in a turn of its own when the session is idle).
 
 use std::{
-    fs::File,
-    io::{Read, Seek, SeekFrom, Write},
+    io::SeekFrom,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU32, Ordering},
+    },
     time::{Duration, Instant},
 };
 
 use serde_json::{Value, json};
-use tokio::{io::AsyncReadExt, sync::Notify, task::JoinHandle};
+use tokio::{
+    fs::File,
+    io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt},
+    sync::{Notify, mpsc},
+    task::JoinHandle,
+};
 
 use super::{Tool, ToolCtx, ToolOutput, opt_u64, schema};
 use crate::llm::{BoxFuture, ToolSpec};
@@ -23,6 +30,8 @@ const NOTE_END: &str = "</background_jobs>";
 /// Output lines quoted in a job's completion note.
 const TAIL_LINES: usize = 10;
 const TAIL_CHARS: usize = 1500;
+/// Bounded queue between a job's stdout/stderr readers and its async log writer.
+const LOG_QUEUE_CAPACITY: usize = 256;
 
 /// Whether a user message is a job note written by the harness rather than by the user.
 pub fn is_note(text: &str) -> bool {
@@ -35,12 +44,12 @@ pub fn note_body(text: &str) -> &str {
 }
 
 /// Output of a running command, collected in memory until the command moves to the background,
-/// then appended to the job's log.
+/// then streamed asynchronously to the job's log file.
 #[derive(Default)]
 pub struct Capture {
     pub stdout: Vec<u8>,
     pub stderr: Vec<u8>,
-    file: Option<File>,
+    log_tx: Option<mpsc::Sender<Vec<u8>>>,
 }
 
 pub type SharedCapture = Arc<Mutex<Capture>>;
@@ -53,16 +62,32 @@ pub fn read_into<R: tokio::io::AsyncRead + Unpin + Send + 'static>(
 ) -> JoinHandle<()> {
     tokio::spawn(async move {
         let mut buf = [0u8; 8192];
+        let mut log_tx: Option<mpsc::Sender<Vec<u8>>> = None;
         while let Ok(n) = stream.read(&mut buf).await {
             if n == 0 {
                 break;
             }
-            let mut c = capture.lock().unwrap_or_else(|e| e.into_inner());
-            match &mut c.file {
+            if let Some(tx) = &log_tx {
                 // A failed log write loses output, not the job.
-                Some(f) => drop(f.write_all(&buf[..n])),
-                None if err => c.stderr.extend_from_slice(&buf[..n]),
-                None => c.stdout.extend_from_slice(&buf[..n]),
+                let _ = tx.send(buf[..n].to_vec()).await;
+                continue;
+            }
+            let switched = {
+                let mut c = capture.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(tx) = &c.log_tx {
+                    Some(tx.clone())
+                } else {
+                    if err {
+                        c.stderr.extend_from_slice(&buf[..n]);
+                    } else {
+                        c.stdout.extend_from_slice(&buf[..n]);
+                    }
+                    None
+                }
+            };
+            if let Some(tx) = switched {
+                let _ = tx.send(buf[..n].to_vec()).await;
+                log_tx = Some(tx);
             }
         }
     })
@@ -85,55 +110,82 @@ struct Job {
 /// The background jobs of one session.
 pub struct Jobs {
     dir: PathBuf,
+    next_id: AtomicU32,
     table: Mutex<Vec<Job>>,
     finished: Notify,
+}
+
+/// A running child process handed over to [`Jobs::adopt`].
+pub struct RunningCommand {
+    pub command: String,
+    pub started: Instant,
+    pub child: tokio::process::Child,
+    pub capture: SharedCapture,
+    pub readers: Vec<JoinHandle<()>>,
+    pub deadline: Option<Instant>,
+    /// Marks the initial buffered output as already shown to the caller.
+    pub mark_initial_read: bool,
 }
 
 impl Jobs {
     /// @param dir where job logs are written (created on first use).
     pub fn new(dir: PathBuf) -> Arc<Self> {
-        Arc::new(Self { dir, table: Mutex::new(Vec::new()), finished: Notify::new() })
+        Arc::new(Self { dir, next_id: AtomicU32::new(1), table: Mutex::new(Vec::new()), finished: Notify::new() })
     }
 
     fn table(&self) -> std::sync::MutexGuard<'_, Vec<Job>> {
         self.table.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Takes over a running command: its output so far starts the log, the rest follows.
+    /// Takes over a running command: its output so far starts the log, the rest follows via an
+    /// async log writer task.
     ///
-    /// @param deadline kills the job at this instant, when set.
-    /// @returns the job id, log path and how many bytes the log starts with.
-    pub fn adopt(
-        self: &Arc<Self>,
-        command: &str,
-        started: Instant,
-        mut child: tokio::process::Child,
-        capture: SharedCapture,
-        readers: Vec<JoinHandle<()>>,
-        deadline: Option<Instant>,
-    ) -> std::io::Result<(u32, PathBuf)> {
-        std::fs::create_dir_all(&self.dir)?;
-        let mut table = self.table();
-        let id = table.iter().map(|j| j.id).max().unwrap_or(0) + 1;
+    /// @returns the job id, log path, and formatted output captured before adoption.
+    pub async fn adopt(self: &Arc<Self>, running: RunningCommand) -> std::io::Result<(u32, PathBuf, String)> {
+        let RunningCommand { command, started, mut child, capture, readers, deadline, mark_initial_read } = running;
+        tokio::fs::create_dir_all(&self.dir).await?;
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let log = self.dir.join(format!("{id}.log"));
-        let mut file = File::create(&log)?;
-        let read = {
+        let mut file = File::create(&log).await?;
+        let (log_tx, mut log_rx) = mpsc::channel::<Vec<u8>>(LOG_QUEUE_CAPACITY);
+        let (initial_stdout, initial_stderr) = {
             let mut c = capture.lock().unwrap_or_else(|e| e.into_inner());
-            file.write_all(&c.stdout)?;
-            if !c.stderr.is_empty() {
-                if !c.stdout.is_empty() && !c.stdout.ends_with(b"\n") {
-                    file.write_all(b"\n")?;
-                }
-                file.write_all(b"[stderr]\n")?;
-                file.write_all(&c.stderr)?;
-            }
-            let read = file.stream_position()?;
-            c.file = Some(file);
-            read
+            c.log_tx = Some(log_tx);
+            (std::mem::take(&mut c.stdout), std::mem::take(&mut c.stderr))
         };
+        let mut initial = Vec::with_capacity(initial_stdout.len() + initial_stderr.len() + 16);
+        initial.extend_from_slice(&initial_stdout);
+        if !initial_stderr.is_empty() {
+            if !initial_stdout.is_empty() && !initial_stdout.ends_with(b"\n") {
+                initial.push(b'\n');
+            }
+            initial.extend_from_slice(b"[stderr]\n");
+            initial.extend_from_slice(&initial_stderr);
+        }
+        if !initial.is_empty() {
+            file.write_all(&initial).await?;
+            file.flush().await?;
+        }
+        let read = if mark_initial_read { initial.len() as u64 } else { 0 };
+        let so_far = String::from_utf8_lossy(&initial).into_owned();
+        let writer = tokio::spawn(async move {
+            while let Some(chunk) = log_rx.recv().await {
+                let _ = file.write_all(&chunk).await;
+            }
+            let _ = file.flush().await;
+        });
         let pid = child.id();
-        table.push(Job { id, command: command.to_owned(), started, log: log.clone(), pid, read, killed: false, end: None, reported: false });
-        drop(table);
+        self.table().push(Job {
+            id,
+            command,
+            started,
+            log: log.clone(),
+            pid,
+            read,
+            killed: false,
+            end: None,
+            reported: false,
+        });
         let jobs = self.clone();
         tokio::spawn(async move {
             let status = match deadline {
@@ -150,6 +202,9 @@ impl Jobs {
             for r in readers {
                 let _ = r.await;
             }
+            // Release capture's sender so the log writer flushes and exits before completion is reported.
+            capture.lock().unwrap_or_else(|e| e.into_inner()).log_tx = None;
+            let _ = writer.await;
             let mut table = jobs.table();
             let Some(job) = table.iter_mut().find(|j| j.id == id) else { return };
             let how = match status {
@@ -162,7 +217,7 @@ impl Jobs {
             drop(table);
             jobs.finished.notify_one();
         });
-        Ok((id, log))
+        Ok((id, log, so_far))
     }
 
     /// Resolves when a job has finished since the last call (possibly before it).
@@ -180,24 +235,31 @@ impl Jobs {
     }
 
     /// Completion lines for jobs that ended since the last call, each with its output's tail.
-    pub fn take_finished(&self) -> Vec<String> {
-        let mut table = self.table();
-        table
-            .iter_mut()
-            .filter(|j| j.end.is_some() && !j.reported)
-            .map(|j| {
-                j.reported = true;
-                let (how, took) = j.end.as_ref().expect("filtered on end");
-                let tail = tail(&j.log);
-                let mut line = format!("job {} `{}` finished: {how} after {}.", j.id, short(&j.command), clock(*took));
-                if tail.is_empty() {
-                    line.push_str(" No output.");
-                } else {
-                    line.push_str(&format!(" Last output:\n{tail}\n(job_output {} for the rest)", j.id));
-                }
-                line
-            })
-            .collect()
+    pub async fn take_finished(&self) -> Vec<String> {
+        let done: Vec<(u32, String, String, Duration, PathBuf)> = {
+            let mut table = self.table();
+            table
+                .iter_mut()
+                .filter(|j| j.end.is_some() && !j.reported)
+                .map(|j| {
+                    j.reported = true;
+                    let (how, took) = j.end.as_ref().expect("filtered on end");
+                    (j.id, j.command.clone(), how.clone(), *took, j.log.clone())
+                })
+                .collect()
+        };
+        let mut lines = Vec::with_capacity(done.len());
+        for (id, command, how, took, log) in done {
+            let tail = tail(&log).await;
+            let mut line = format!("job {id} `{}` finished: {how} after {}.", short(&command), clock(took));
+            if tail.is_empty() {
+                line.push_str(" No output.");
+            } else {
+                line.push_str(&format!(" Last output:\n{tail}\n(job_output {id} for the rest)"));
+            }
+            lines.push(line);
+        }
+        lines
     }
 
     /// One line naming the jobs still running and for how long, or None when none are.
@@ -212,13 +274,17 @@ impl Jobs {
     }
 
     /// The note for the start of a turn, or None when there is nothing to say.
-    pub fn turn_note(&self) -> Option<String> {
-        note(self.take_finished().into_iter().chain(self.running_line()).collect())
+    pub async fn turn_note(&self) -> Option<String> {
+        let mut lines = self.take_finished().await;
+        if let Some(r) = self.running_line() {
+            lines.push(r);
+        }
+        note(lines)
     }
 
     /// The note for jobs that finished mid-turn, or None.
-    pub fn finished_note(&self) -> Option<String> {
-        note(self.take_finished())
+    pub async fn finished_note(&self) -> Option<String> {
+        note(self.take_finished().await)
     }
 
     /// Kills every running job (the session is going away).
@@ -229,26 +295,33 @@ impl Jobs {
         }
     }
 
-    fn output(&self, id: u32) -> Result<String, String> {
-        let mut table = self.table();
-        let job = table.iter_mut().find(|j| j.id == id).ok_or_else(|| format!("no job {id}"))?;
-        let mut text = String::new();
-        if let Ok(mut f) = File::open(&job.log) {
-            let _ = f.seek(SeekFrom::Start(job.read));
-            let mut bytes = Vec::new();
-            let _ = f.read_to_end(&mut bytes);
-            job.read += bytes.len() as u64;
-            text = String::from_utf8_lossy(&bytes).into_owned();
+    async fn output(&self, id: u32) -> Result<String, String> {
+        let (log, offset) = {
+            let table = self.table();
+            let job = table.iter().find(|j| j.id == id).ok_or_else(|| format!("no job {id}"))?;
+            (job.log.clone(), job.read)
+        };
+        let mut bytes = Vec::new();
+        if let Ok(mut f) = File::open(&log).await {
+            let _ = f.seek(SeekFrom::Start(offset)).await;
+            let _ = f.read_to_end(&mut bytes).await;
         }
-        let status = match &job.end {
-            None => format!("job {id} running for {}", clock(job.started.elapsed())),
-            Some((how, took)) => {
-                job.reported = true;
-                format!("job {id} finished: {how} after {}", clock(*took))
+        let new_offset = offset + bytes.len() as u64;
+        let text = String::from_utf8_lossy(&bytes).into_owned();
+        let status = {
+            let mut table = self.table();
+            let job = table.iter_mut().find(|j| j.id == id).ok_or_else(|| format!("no job {id}"))?;
+            job.read = job.read.max(new_offset);
+            match &job.end {
+                None => format!("job {id} running for {}", clock(job.started.elapsed())),
+                Some((how, took)) => {
+                    job.reported = true;
+                    format!("job {id} finished: {how} after {}", clock(*took))
+                }
             }
         };
         let body = if text.trim().is_empty() { "(no new output)".to_owned() } else { text };
-        Ok(format!("[{status}; log {}]\n{body}", job.log.display()))
+        Ok(format!("[{status}; log {}]\n{body}", log.display()))
     }
 
     fn kill(&self, id: u32) -> Result<String, String> {
@@ -290,12 +363,12 @@ pub fn clock(d: Duration) -> String {
 }
 
 /// The last lines of a log, at most `TAIL_CHARS`.
-fn tail(log: &Path) -> String {
-    let Ok(mut f) = File::open(log) else { return String::new() };
-    let len = f.metadata().map(|m| m.len()).unwrap_or(0);
-    let _ = f.seek(SeekFrom::Start(len.saturating_sub(TAIL_CHARS as u64 * 4)));
+async fn tail(log: &Path) -> String {
+    let Ok(mut f) = File::open(log).await else { return String::new() };
+    let len = f.metadata().await.map(|m| m.len()).unwrap_or(0);
+    let _ = f.seek(SeekFrom::Start(len.saturating_sub(TAIL_CHARS as u64 * 4))).await;
     let mut bytes = Vec::new();
-    let _ = f.read_to_end(&mut bytes);
+    let _ = f.read_to_end(&mut bytes).await;
     let text = String::from_utf8_lossy(&bytes);
     let lines: Vec<&str> = text.trim_end().lines().collect();
     let kept = lines[lines.len().saturating_sub(TAIL_LINES)..].join("\n");
@@ -311,15 +384,16 @@ fn id_schema() -> Value {
     schema(json!({"id": {"type": "integer", "description": "Job number"}}), &["id"])
 }
 
-fn with_jobs(ctx: &ToolCtx, f: impl FnOnce(&Jobs) -> Result<String, String>) -> ToolOutput {
-    match &ctx.jobs {
-        Some(j) => ToolOutput::from_result(f(j)),
-        None => ToolOutput::err("background jobs are not available here"),
-    }
+/// `job_output`: a background job's status and the output it wrote since the last check.
+pub struct JobOutput {
+    jobs: Arc<Jobs>,
 }
 
-/// `job_output`: a background job's status and the output it wrote since the last check.
-pub struct JobOutput;
+impl JobOutput {
+    pub fn new(jobs: Arc<Jobs>) -> Self {
+        Self { jobs }
+    }
+}
 
 impl Tool for JobOutput {
     fn spec(&self) -> ToolSpec {
@@ -334,13 +408,27 @@ impl Tool for JobOutput {
         true
     }
 
-    fn run<'a>(&'a self, args: Value, ctx: &'a ToolCtx) -> BoxFuture<'a, ToolOutput> {
-        Box::pin(async move { with_jobs(ctx, |j| j.output(job_id(&args)?)) })
+    fn run<'a>(&'a self, args: Value, _ctx: &'a ToolCtx) -> BoxFuture<'a, ToolOutput> {
+        Box::pin(async move {
+            let id = match job_id(&args) {
+                Ok(id) => id,
+                Err(e) => return ToolOutput::err(e),
+            };
+            ToolOutput::from_result(self.jobs.output(id).await)
+        })
     }
 }
 
 /// `job_kill`: stops a background job and everything it started.
-pub struct JobKill;
+pub struct JobKill {
+    jobs: Arc<Jobs>,
+}
+
+impl JobKill {
+    pub fn new(jobs: Arc<Jobs>) -> Self {
+        Self { jobs }
+    }
+}
 
 impl Tool for JobKill {
     fn spec(&self) -> ToolSpec {
@@ -351,7 +439,13 @@ impl Tool for JobKill {
         }
     }
 
-    fn run<'a>(&'a self, args: Value, ctx: &'a ToolCtx) -> BoxFuture<'a, ToolOutput> {
-        Box::pin(async move { with_jobs(ctx, |j| j.kill(job_id(&args)?)) })
+    fn run<'a>(&'a self, args: Value, _ctx: &'a ToolCtx) -> BoxFuture<'a, ToolOutput> {
+        Box::pin(async move {
+            let id = match job_id(&args) {
+                Ok(id) => id,
+                Err(e) => return ToolOutput::err(e),
+            };
+            ToolOutput::from_result(self.jobs.kill(id))
+        })
     }
 }

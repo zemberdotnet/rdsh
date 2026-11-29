@@ -173,7 +173,7 @@ fn real_main() -> Result<i32> {
             runtime()?.block_on(async {
                 let provider: Arc<dyn Provider> = providers::build(&cfg)?;
                 let start = args.resume.as_deref().map_or(Start::New, Start::Resume);
-                let mut agent = session::build(&cfg, &cwd, provider, start)?;
+                let mut agent = session::build(&cfg, &cwd, provider, start, None)?;
                 agent.effort = cfg.effort;
                 if args.model.is_some() {
                     // An explicit `-m` wins over a model the resumed session was switched to.
@@ -284,19 +284,22 @@ fn remote_hosts(cfg: &Config, args: &Args) -> Result<Vec<HostConfig>> {
 /// Builds agents for a hub: new sessions in the requested directory (default `default_cwd`),
 /// resumed ones in the directory recorded in their trace.
 fn factory(cfg: Config, default_cwd: PathBuf, provider: Arc<dyn Provider>) -> Factory {
-    Arc::new(move |kind| match kind {
-        OpenKind::New(dir) => {
-            let dir = dir.unwrap_or_else(|| default_cwd.clone());
-            if !dir.is_dir() {
-                bail!("{} is not a directory on this host", dir.display());
+    Arc::new(move |kind| {
+        let questions = Some(Arc::new(rdsh::tools::ask::Questions::default()));
+        match kind {
+            OpenKind::New(dir) => {
+                let dir = dir.unwrap_or_else(|| default_cwd.clone());
+                if !dir.is_dir() {
+                    bail!("{} is not a directory on this host", dir.display());
+                }
+                session::build(&cfg, &dir, provider.clone(), Start::New, questions)
             }
-            session::build(&cfg, &dir, provider.clone(), Start::New)
-        }
-        OpenKind::Resume(id) => {
-            let path = trace::find_session(&cfg.sessions_dir(), &id)?;
-            let recorded = trace::load(&path)?.cwd;
-            let dir = if recorded.is_empty() { default_cwd.clone() } else { PathBuf::from(recorded) };
-            session::build(&cfg, &dir, provider.clone(), Start::Resume(&id))
+            OpenKind::Resume(id) => {
+                let path = trace::find_session(&cfg.sessions_dir(), &id)?;
+                let recorded = trace::load(&path)?.cwd;
+                let dir = if recorded.is_empty() { default_cwd.clone() } else { PathBuf::from(recorded) };
+                session::build(&cfg, &dir, provider.clone(), Start::Resume(&id), questions)
+            }
         }
     })
 }

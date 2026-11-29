@@ -120,7 +120,7 @@ impl Tool for Task {
             let mut agent = Agent::new(AgentOptions {
                 provider: self.provider.clone(),
                 tools: self.tools.clone(),
-                system_prompt: prompt::subagent(self.provider.model(), &self.tools),
+                system_prompt: prompt::subagent(model, &self.tools),
                 max_steps: self.max_steps,
                 cwd: ctx.cwd.clone(),
                 bash_timeout: self.bash_timeout,

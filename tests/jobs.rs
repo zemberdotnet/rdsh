@@ -20,10 +20,11 @@ fn call(id: &str, name: &str, args: serde_json::Value) -> ToolCall {
 
 /// An agent with jobs whose foreground limit is `limit`.
 fn agent(provider: Arc<dyn Provider>, dir: &std::path::Path, limit: Duration) -> Agent {
+    let jobs = Jobs::new(dir.join("jobs"));
     let mut reg = tools::builtin();
-    reg.add(Arc::new(Bash { background: true }));
-    reg.add(Arc::new(JobOutput));
-    reg.add(Arc::new(JobKill));
+    reg.add(Arc::new(Bash::with_jobs(jobs.clone())));
+    reg.add(Arc::new(JobOutput::new(jobs.clone())));
+    reg.add(Arc::new(JobKill::new(jobs.clone())));
     let mut agent = Agent::new(AgentOptions {
         provider,
         tools: Arc::new(reg),
@@ -36,7 +37,7 @@ fn agent(provider: Arc<dyn Provider>, dir: &std::path::Path, limit: Duration) ->
         length: None,
         titler: None,
     });
-    agent.enable_jobs(Jobs::new(dir.join("jobs")));
+    agent.enable_jobs(jobs);
     agent
 }
 

@@ -15,7 +15,7 @@ use rdsh::{
     llm::{Effort, Message, Provider, ScriptedProvider},
     tools, trace,
 };
-use tokio::sync::mpsc::UnboundedReceiver;
+use tokio::sync::mpsc::Receiver;
 
 fn scripted_hub(dir: PathBuf, answers: Vec<&'static str>) -> Hub {
     let provider = Arc::new(ScriptedProvider::new(answers.into_iter().map(|a| Message::assistant(a, vec![]))));
@@ -45,7 +45,7 @@ fn scripted_hub(dir: PathBuf, answers: Vec<&'static str>) -> Hub {
     Hub::new(factory, Some(dir))
 }
 
-async fn next(rx: &mut UnboundedReceiver<Notice>) -> Notice {
+async fn next(rx: &mut Receiver<Notice>) -> Notice {
     loop {
         let n = tokio::time::timeout(Duration::from_secs(10), rx.recv()).await.expect("notice in time").expect("connected");
         if !matches!(n, Notice::Sessions { .. } | Notice::Hello { .. }) {
@@ -64,7 +64,7 @@ async fn wait_for_socket(socket: &Path) {
     panic!("socket never came up");
 }
 
-async fn run_turn(tx: &tokio::sync::mpsc::UnboundedSender<Request>, rx: &mut UnboundedReceiver<Notice>, id: &str, text: &str) -> Vec<AgentEvent> {
+async fn run_turn(tx: &tokio::sync::mpsc::UnboundedSender<Request>, rx: &mut Receiver<Notice>, id: &str, text: &str) -> Vec<AgentEvent> {
     tx.send(Request::Send { session_id: id.into(), text: text.into(), effort: Effort::High, model: None, diagrams: false }).unwrap();
     let mut out = Vec::new();
     loop {
@@ -113,7 +113,7 @@ async fn socket_clients_share_sessions_and_a_second_server_is_refused() {
     let (b_tx, mut b_rx) = net::connect_socket(&socket).await.unwrap();
     b_tx.send(Request::Open { session_id: snapshot.session_id.clone() }).unwrap();
     let Notice::Opened { snapshot: b } = next(&mut b_rx).await else { panic!() };
-    assert!(b.history.iter().any(|m| matches!(m, Message::Assistant { content, .. } if content == "over the socket")));
+    assert!(b.history.iter().any(|m| matches!(m.as_ref(), Message::Assistant { content, .. } if content == "over the socket")));
 
     // Disconnecting detaches; the session stays in the hub.
     drop(a_tx);
@@ -172,4 +172,46 @@ async fn rdsh_starts_its_hub_on_demand_and_it_stops_when_idle() {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     panic!("the idle hub did not exit");
+}
+
+#[tokio::test]
+async fn malformed_client_json_returns_error_notice_over_socket() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("run/hub.sock");
+    let hub = scripted_hub(dir.path().join("sessions"), vec![]);
+    let server = tokio::spawn({
+        let (hub, socket) = (hub.clone(), socket.clone());
+        async move { net::serve(hub, &socket, None).await }
+    });
+    wait_for_socket(&socket).await;
+
+    let stream = tokio::net::UnixStream::connect(&socket).await.unwrap();
+    let (r, mut w) = stream.into_split();
+    let mut lines = BufReader::new(r).lines();
+
+    // First line is always Hello.
+    let hello_line = tokio::time::timeout(Duration::from_secs(5), lines.next_line()).await.unwrap().unwrap().unwrap();
+    assert!(matches!(serde_json::from_str::<Notice>(&hello_line).unwrap(), Notice::Hello { .. }));
+
+    // Send malformed JSON and verify the hub replies with Notice::Error instead of dropping silently.
+    w.write_all(b"{not valid json\n").await.unwrap();
+    w.flush().await.unwrap();
+    let err_line = tokio::time::timeout(Duration::from_secs(5), lines.next_line()).await.unwrap().unwrap().unwrap();
+    match serde_json::from_str::<Notice>(&err_line).unwrap() {
+        Notice::Error { session_id, message } => {
+            assert!(session_id.is_none());
+            assert!(message.contains("invalid request"), "{message}");
+        }
+        other => panic!("expected Notice::Error, got {other:?}"),
+    }
+
+    // Connection stays healthy for subsequent valid requests.
+    w.write_all(b"{\"type\":\"list\"}\n").await.unwrap();
+    w.flush().await.unwrap();
+    let list_line = tokio::time::timeout(Duration::from_secs(5), lines.next_line()).await.unwrap().unwrap().unwrap();
+    assert!(matches!(serde_json::from_str::<Notice>(&list_line).unwrap(), Notice::Sessions { .. }));
+
+    server.abort();
 }

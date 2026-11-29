@@ -33,7 +33,7 @@ use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use tokio::{
     net::TcpListener,
-    sync::mpsc::{self, UnboundedReceiver, UnboundedSender},
+    sync::mpsc::{self, Receiver, UnboundedSender},
 };
 
 use crate::{
@@ -61,7 +61,7 @@ impl HostSpec {
     }
 }
 
-pub type HubLink = (UnboundedSender<Request>, UnboundedReceiver<Notice>);
+pub type HubLink = (UnboundedSender<Request>, Receiver<Notice>);
 
 /// Opens a connection to a host's hub (starting it if needed).
 pub type Connector = Arc<dyn Fn(HostSpec) -> BoxFuture<'static, Result<HubLink>> + Send + Sync>;

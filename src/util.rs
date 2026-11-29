@@ -1,4 +1,4 @@
-//! Small helpers shared across modules: clocks, session ids, text sanitizing.
+//! Small helpers shared across modules: clocks, session ids, text truncation.
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -90,63 +90,6 @@ pub fn truncate_middle(s: String, max: usize) -> String {
     )
 }
 
-/// Makes text safe for terminal display: drops ANSI escapes, carriage returns and other
-/// control characters, and expands tabs to four spaces.
-pub fn sanitize(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut chars = s.chars().peekable();
-    while let Some(c) = chars.next() {
-        match c {
-            '\x1b' => {
-                // CSI: ESC [ params final-byte; OSC: ESC ] ... BEL|ESC\; others: ESC + one char.
-                match chars.peek() {
-                    Some('[') => {
-                        chars.next();
-                        for c in chars.by_ref() {
-                            if ('@'..='~').contains(&c) {
-                                break;
-                            }
-                        }
-                    }
-                    Some(']') => {
-                        chars.next();
-                        while let Some(c) = chars.next() {
-                            if c == '\x07' || (c == '\x1b' && chars.next_if_eq(&'\\').is_some()) {
-                                break;
-                            }
-                        }
-                    }
-                    Some(_) => {
-                        chars.next();
-                    }
-                    None => {}
-                }
-            }
-            '\t' => out.push_str("    "),
-            '\n' => out.push('\n'),
-            c if c.is_control() => {}
-            c => out.push(c),
-        }
-    }
-    out
-}
-
-/// Standard base64 encoding (used for OSC 52 clipboard writes).
-pub fn base64(data: &[u8]) -> String {
-    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
-    for chunk in data.chunks(3) {
-        let b = [chunk[0], *chunk.get(1).unwrap_or(&0), *chunk.get(2).unwrap_or(&0)];
-        let n = (b[0] as u32) << 16 | (b[1] as u32) << 8 | b[2] as u32;
-        out.push(T[(n >> 18) as usize & 63] as char);
-        out.push(T[(n >> 12) as usize & 63] as char);
-        out.push(if chunk.len() > 1 { T[(n >> 6) as usize & 63] as char } else { '=' });
-        out.push(if chunk.len() > 2 { T[n as usize & 63] as char } else { '=' });
-    }
-    out
-}
-
-
 /// Opens `url` in the desktop browser, ignoring failures (the caller prints the URL too).
 pub fn open_browser(url: &str) {
     let program = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
@@ -176,19 +119,6 @@ mod tests {
         assert!(t.ends_with("bbbb"));
         assert!(t.contains("70 characters omitted"));
         assert_eq!(truncate_middle("short".into(), 30), "short");
-    }
-
-    #[test]
-    fn sanitize_strips_escapes() {
-        assert_eq!(sanitize("\x1b[31mred\x1b[0m\tx\r\n"), "red    x\n");
-        assert_eq!(sanitize("\x1b]0;title\x07ok"), "ok");
-    }
-
-    #[test]
-    fn base64_matches_reference() {
-        assert_eq!(base64(b"hello"), "aGVsbG8=");
-        assert_eq!(base64(b"hi!"), "aGkh");
-        assert_eq!(base64(b"h"), "aA==");
     }
 
     #[test]
