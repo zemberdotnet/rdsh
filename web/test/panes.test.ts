@@ -12,7 +12,6 @@ const sampleDiff: FileDiff = {
   added: 1,
   removed: 0,
   error: null,
-  head_source: null,
   diff: [{ kind: "Hunk", text: "@@ -1 +1 @@", old: null, new: null }, { kind: "Add", text: "export const x = 1;", old: null, new: 1 }],
   full: [{ kind: "Add", text: "export const x = 1;", old: null, new: 1 }],
 };

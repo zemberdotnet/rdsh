@@ -112,6 +112,10 @@ impl Tool for WebSearch {
         true
     }
 
+    fn summarize(&self, args: &Value) -> Option<String> {
+        args.get("query").and_then(Value::as_str).map(str::to_owned)
+    }
+
     fn run<'a>(&'a self, args: Value, _ctx: &'a ToolCtx) -> BoxFuture<'a, ToolOutput> {
         Box::pin(async move {
             let query = match str_arg(&args, "query") {
@@ -204,6 +208,13 @@ impl Tool for WebFetch {
         true
     }
 
+    fn summarize(&self, args: &Value) -> Option<String> {
+        Some(args.get("urls").and_then(Value::as_array).map_or_else(
+            || args.get("url").and_then(Value::as_str).unwrap_or("").to_owned(),
+            |a| a.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(" "),
+        ))
+    }
+
     fn run<'a>(&'a self, args: Value, _ctx: &'a ToolCtx) -> BoxFuture<'a, ToolOutput> {
         Box::pin(async move {
             // Models sometimes pass a single `url`; accept it.
@@ -246,7 +257,7 @@ pub fn format_extract(v: &Value) -> ToolOutput {
         out.push(format!("(error{at}: {})", e["message"].as_str().or(e["code"].as_str()).unwrap_or("unknown")));
     }
     let text = if out.is_empty() { "No pages returned.".to_owned() } else { out.join("\n\n") };
-    ToolOutput { content: text, is_error: !any }
+    ToolOutput { content: text, is_error: !any, edit_line: None, subagent_session: None }
 }
 
 /// Decodes the HTML entities Kagi leaves in titles and snippets and collapses whitespace.

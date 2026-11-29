@@ -16,6 +16,7 @@ use crate::{
 
 /// Client → hub.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Request {
     /// Ask for a `Sessions` notice.
@@ -24,6 +25,7 @@ pub enum Request {
     /// `Opened`.
     New {
         #[serde(default)]
+        #[cfg_attr(test, ts(optional = nullable))]
         cwd: Option<String>,
     },
     /// Attach to a session (id, unique prefix, or `last`), resuming it from its trace when no
@@ -37,6 +39,7 @@ pub enum Request {
         #[serde(default)]
         effort: Effort,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(test, ts(optional))]
         model: Option<String>,
         /// The client draws ```d3 blocks as diagrams (the browser); the agent is told so.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -82,6 +85,7 @@ pub enum Request {
 
 /// Hub → client.
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Notice {
     /// Sent first on every connection: the hub's build/version so a client can tell whether it
@@ -89,6 +93,7 @@ pub enum Notice {
     Hello {
         version: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(test, ts(optional))]
         build_id: Option<String>,
     },
     /// Recorded sessions plus which of them the hub currently runs. Sent on `List` and whenever
@@ -119,6 +124,7 @@ pub enum Notice {
 
 /// A pending user turn, identified for the lifetime of this hub.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct QueuedTurn {
     pub id: u64,
     pub text: String,
@@ -127,12 +133,14 @@ pub struct QueuedTurn {
 /// Everything needed to show a session joined mid-flight: the history as of the start of the
 /// current turn, that turn's events so far (beginning with `TurnStarted`), and pending turns.
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Snapshot {
     pub session_id: String,
     pub model: String,
     /// Working directory of the session on its host.
     pub cwd: String,
     #[serde(with = "arc_vec")]
+    #[cfg_attr(test, ts(type = "Array<Message>"))]
     pub history: Vec<Arc<Message>>,
     pub turn: Vec<AgentEvent>,
     pub running: bool,

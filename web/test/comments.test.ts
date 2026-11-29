@@ -113,7 +113,7 @@ test("comments alone can be sent, and Q reviews, edits and deletes them", () => 
 test("Enter in a file view comments on its lines with numbers and diff signs", () => {
   const { app, notice, press } = setup();
   const file: FileDiff = {
-    path: "/p/src/a.rs", rel: "src/a.rs", status: "Modified", added: 1, removed: 1, error: null, head_source: null, full: [],
+    path: "/p/src/a.rs", rel: "src/a.rs", status: "Modified", added: 1, removed: 1, error: null, full: [],
     diff: [
       { kind: "Hunk", text: "@@ -1,2 +1,2 @@", old: null, new: null },
       { kind: "Ctx", text: "fn a() {}", old: 1, new: 1 },

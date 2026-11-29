@@ -52,6 +52,7 @@ const PROMPT_CHARS: usize = 4000;
 
 /// What the router decided for one turn.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Routing {
     /// A note was added for `level`.

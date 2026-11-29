@@ -17,6 +17,7 @@ use crate::{
 
 /// Observable progress of a turn. Delivered in order through an `EventSink`.
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(tag = "type", content = "data", rename_all = "snake_case")]
 pub enum AgentEvent {
     /// A turn began with this user message (always the first event of a turn).
@@ -29,7 +30,12 @@ pub enum AgentEvent {
     ToolCallStreaming { name: String },
     /// A completed model response (already appended to history).
     Assistant { message: Message, usage: Option<Usage> },
-    ToolStart { call: ToolCall },
+    ToolStart {
+        call: ToolCall,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(test, ts(optional))]
+        summary: Option<String>,
+    },
     ToolEnd { call_id: String, output: ToolOutput, duration_ms: u64 },
     /// The `task` call `call_id` started a subagent recorded as session `session_id`.
     SubagentStarted { call_id: String, session_id: String, title: String },
@@ -398,7 +404,8 @@ impl Agent {
     }
 
     async fn run_tool(&self, call: &ToolCall, sink: &EventSink, cancel: &CancellationToken) -> (ToolOutput, u64) {
-        sink(AgentEvent::ToolStart { call: call.clone() });
+        let summary = Some(self.opts.tools.summarize(&call.name, &call.arguments));
+        sink(AgentEvent::ToolStart { call: call.clone(), summary });
         let start = Instant::now();
         let output = if cancel.is_cancelled() {
             ToolOutput::err("interrupted by user before this call ran")
@@ -430,7 +437,7 @@ impl Agent {
         };
         let output = ToolOutput {
             content: truncate_middle(output.content, self.opts.max_tool_output),
-            is_error: output.is_error,
+            ..output
         };
         let duration_ms = start.elapsed().as_millis() as u64;
         sink(AgentEvent::ToolEnd { call_id: call.id.clone(), output: output.clone(), duration_ms });

@@ -452,12 +452,12 @@ export function diffRows(kind: "ctx" | "del" | "add", text: string, num: number 
   return out;
 }
 
-/** The diff of an `edit_file` call, numbered from the line its output reports. */
-function editLines(edit: { path: string; old: string; new: string }, output: string, W: number, collapsed: boolean): Line[] {
+/** The diff of an `edit_file` call, numbered from structured metadata or (for history) its output. */
+function editLines(edit: { path: string; old: string; new: string; line?: number }, output: string, W: number, collapsed: boolean): Line[] {
   const lang = edit.path.split(".").pop() ?? "";
   const ops = diffLines(edit.old, edit.new);
   const ranges = pairRanges(ops, (o) => (o.kind === "ctx" ? "other" : o.kind), (o) => o.text);
-  const start = Number(output.match(/:(\d+) \(\d+ replacement/)?.[1]) || null;
+  const start = edit.line ?? (Number(output.match(/:(\d+) \(\d+ replacement/)?.[1]) || null);
   let oldN = start, newN = start;
   const lines: Line[] = [];
   const shown = collapsed ? ops.slice(0, COLLAPSED_EDIT) : ops;

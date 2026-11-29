@@ -85,6 +85,10 @@ impl Tool for Bash {
         }
     }
 
+    fn summarize(&self, args: &Value) -> Option<String> {
+        args.get("command").and_then(Value::as_str).map(str::to_owned)
+    }
+
     fn run<'a>(&'a self, args: Value, ctx: &'a ToolCtx) -> BoxFuture<'a, ToolOutput> {
         Box::pin(async move {
             let command = match str_arg(&args, "command") {
@@ -245,7 +249,7 @@ async fn run_command(
     if text.trim().is_empty() {
         text = "(no output)".into();
     }
-    ToolOutput { content: text, is_error: !ok }
+    ToolOutput { content: text, is_error: !ok, edit_line: None, subagent_session: None }
 }
 
 /// Stdout, then stderr under a `[stderr]` marker.

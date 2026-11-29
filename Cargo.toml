@@ -24,6 +24,7 @@ tokio-util = "0.7.20"
 [dev-dependencies]
 tempfile = "3.27.0"
 tokio-tungstenite = "0.29"
+ts-rs = { version = "12", features = ["serde-json-impl"] }
 
 [target."cfg(unix)".dependencies]
 libc = "0.2.191"

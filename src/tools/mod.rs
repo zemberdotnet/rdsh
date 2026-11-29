@@ -24,22 +24,41 @@ use crate::{
 
 /// Result of one tool call. `content` is exactly what the model sees.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct ToolOutput {
     pub content: String,
     pub is_error: bool,
+    /// 1-based starting line of an `edit_file` change, when applicable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub edit_line: Option<usize>,
+    /// Subagent session id spawned by a `task` call, when applicable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub subagent_session: Option<String>,
 }
 
 impl ToolOutput {
     pub fn ok(content: impl Into<String>) -> Self {
-        Self { content: content.into(), is_error: false }
+        Self { content: content.into(), is_error: false, edit_line: None, subagent_session: None }
     }
 
     pub fn err(message: impl std::fmt::Display) -> Self {
-        Self { content: format!("Error: {message}"), is_error: true }
+        Self { content: format!("Error: {message}"), is_error: true, edit_line: None, subagent_session: None }
     }
 
     pub fn from_result(r: Result<String, String>) -> Self {
         r.map_or_else(Self::err, Self::ok)
+    }
+
+    pub fn with_edit_line(mut self, line: usize) -> Self {
+        self.edit_line = Some(line);
+        self
+    }
+
+    pub fn with_subagent_session(mut self, session_id: String) -> Self {
+        self.subagent_session = Some(session_id);
+        self
     }
 }
 
@@ -70,6 +89,12 @@ pub trait Tool: Send + Sync {
     /// Whether this tool may run concurrently with other parallel-safe calls of one response.
     fn parallel_safe(&self) -> bool {
         false
+    }
+
+    /// One-line human summary of a call's parsed arguments, before clipping.
+    /// `None` falls back to [`summarize`].
+    fn summarize(&self, _args: &Value) -> Option<String> {
+        None
     }
 
     fn run<'a>(&'a self, args: Value, ctx: &'a ToolCtx) -> BoxFuture<'a, ToolOutput>;
@@ -104,6 +129,18 @@ impl Registry {
     /// System-prompt guidance of the registered tools, in registration order.
     pub fn guidance(&self) -> impl Iterator<Item = &'static str> + '_ {
         self.tools.iter().filter_map(|(_, t)| t.guidance())
+    }
+
+    /// One-line human summary of a tool call, asking the registered tool first and falling back
+    /// to [`summarize`].
+    pub fn summarize(&self, name: &str, arguments: &str) -> String {
+        if let Some(tool) = self.get(name)
+            && let Ok(args) = serde_json::from_str::<Value>(arguments)
+            && let Some(raw) = tool.summarize(&args)
+        {
+            return clip_summary(&raw);
+        }
+        summarize(name, arguments)
     }
 }
 
@@ -180,6 +217,10 @@ pub fn summarize(name: &str, arguments: &str) -> String {
         "job_output" | "job_kill" => args.get("id").map(|id| format!("job {id}")).unwrap_or_default(),
         _ => arguments.to_owned(),
     };
+    clip_summary(&s)
+}
+
+fn clip_summary(s: &str) -> String {
     let first = s.lines().next().unwrap_or("");
     let mut out: String = first.chars().take(120).collect();
     if first.chars().count() > 120 || s.lines().count() > 1 {

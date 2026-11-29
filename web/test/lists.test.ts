@@ -34,7 +34,7 @@ test("F lists changed files; Enter opens one and q comes back to the list", () =
   press("j");
   press("Enter");
   assert.deepEqual(requests.splice(0), [{ type: "read_file", cwd: "/p", path: "notes.md" }]);
-  const file: FileDiff = { path: "/p/notes.md", rel: "notes.md", status: "Untracked", diff: [], full: [{ kind: "Add", text: "hi", old: null, new: 1 }], added: 1, removed: 0, error: null, head_source: null };
+  const file: FileDiff = { path: "/p/notes.md", rel: "notes.md", status: "Untracked", diff: [], full: [{ kind: "Add", text: "hi", old: null, new: 1 }], added: 1, removed: 0, error: null };
   notice({ type: "file", file });
   app.relayout(80);
   assert.match(app.rows[0].text, /notes\.md — untracked/);

@@ -74,6 +74,14 @@ async fn tool_loop_edits_file_and_finishes() {
     let evs = events.lock().unwrap();
     assert!(matches!(evs.last(), Some(AgentEvent::TurnEnd { cancelled: false, error: None })));
     assert_eq!(evs.iter().filter(|e| matches!(e, AgentEvent::ToolEnd { .. })).count(), 2);
+    assert!(evs.iter().any(|e| matches!(
+        e,
+        AgentEvent::ToolStart { call, summary } if call.id == "c2" && summary.as_deref() == Some("a.txt")
+    )));
+    assert!(evs.iter().any(|e| matches!(
+        e,
+        AgentEvent::ToolEnd { call_id, output, .. } if call_id == "c2" && output.edit_line == Some(1)
+    )));
 }
 
 #[tokio::test]
@@ -128,6 +136,15 @@ async fn parallel_subagents_run_concurrently_and_write_traces() {
     assert!(elapsed < Duration::from_millis(1100), "took {elapsed:?}");
     let evs = events.lock().unwrap();
     assert!(evs.iter().any(|e| matches!(e, AgentEvent::Subagent { call_id, .. } if call_id == "t1")));
+    let mut sub_sessions: Vec<String> = evs
+        .iter()
+        .filter_map(|e| match e {
+            AgentEvent::ToolEnd { output, .. } => output.subagent_session.clone(),
+            _ => None,
+        })
+        .collect();
+    sub_sessions.sort();
+    assert_eq!(sub_sessions, vec!["parent-sub1", "parent-sub2"]);
     let sessions = trace::list_sessions(traces.path());
     assert_eq!(sessions.len(), 3);
     let child = trace::load(&traces.path().join("parent-sub1.jsonl")).unwrap();

@@ -89,6 +89,10 @@ impl Tool for Task {
         true
     }
 
+    fn summarize(&self, args: &Value) -> Option<String> {
+        args.get("description").and_then(Value::as_str).map(str::to_owned)
+    }
+
     fn run<'a>(&'a self, args: Value, ctx: &'a ToolCtx) -> BoxFuture<'a, ToolOutput> {
         Box::pin(async move {
             let prompt_text = match str_arg(&args, "prompt") {
@@ -138,12 +142,13 @@ impl Tool for Task {
             });
             let outcome = agent.run_turn(prompt_text, sink, ctx.cancel.child_token()).await;
             let header = format!("[subagent session {child_id}]\n");
-            match (outcome.cancelled, outcome.error) {
+            let out = match (outcome.cancelled, outcome.error) {
                 (true, _) => ToolOutput::err(format!("subagent interrupted\n{header}{}", outcome.text)),
                 (_, Some(e)) => ToolOutput::err(format!("subagent failed: {e}\n{header}{}", outcome.text)),
                 _ if outcome.text.trim().is_empty() => ToolOutput::err(format!("subagent returned no answer\n{header}")),
                 _ => ToolOutput::ok(format!("{header}{}", outcome.text)),
-            }
+            };
+            out.with_subagent_session(child_id)
         })
     }
 }

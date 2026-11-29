@@ -55,6 +55,10 @@ impl Tool for Glob {
         true
     }
 
+    fn summarize(&self, args: &Value) -> Option<String> {
+        args.get("pattern").and_then(Value::as_str).map(str::to_owned)
+    }
+
     fn run<'a>(&'a self, args: Value, ctx: &'a ToolCtx) -> BoxFuture<'a, ToolOutput> {
         Box::pin(async move {
             let pattern = match str_arg(&args, "pattern") {
@@ -122,6 +126,12 @@ impl Tool for Grep {
 
     fn parallel_safe(&self) -> bool {
         true
+    }
+
+    fn summarize(&self, args: &Value) -> Option<String> {
+        let pat = args.get("pattern").and_then(Value::as_str).unwrap_or("");
+        let path = args.get("path").and_then(Value::as_str).unwrap_or("");
+        Some(if path.is_empty() { pat.to_owned() } else { format!("{pat}  in {path}") })
     }
 
     fn run<'a>(&'a self, args: Value, ctx: &'a ToolCtx) -> BoxFuture<'a, ToolOutput> {

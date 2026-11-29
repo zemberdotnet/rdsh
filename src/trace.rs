@@ -160,9 +160,11 @@ pub fn load(path: &Path) -> Result<Loaded> {
 
 /// Summary row for `rdsh sessions`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct SessionInfo {
     pub id: String,
     pub path: PathBuf,
+    #[cfg_attr(test, ts(type = "SystemTime"))]
     pub modified: SystemTime,
     pub parent: Option<String>,
     /// Working directory the session ran in.
@@ -172,6 +174,7 @@ pub struct SessionInfo {
     pub has_input: bool,
     /// Short model-written title, when one was saved (`title::read`).
     #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
     pub slug: Option<String>,
     pub title: String,
 }

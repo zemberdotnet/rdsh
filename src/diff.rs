@@ -9,6 +9,7 @@ use std::{
 use tokio::process::Command;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "DiffKind"))]
 pub enum Kind {
     /// `diff --git`, `index`, `---`, `+++` and similar header lines.
     Meta,
@@ -20,6 +21,7 @@ pub enum Kind {
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct DiffLine {
     pub kind: Kind,
     /// Line text without the diff prefix (`+`, `-`, ` `); full text for Meta/Hunk.
@@ -42,6 +44,7 @@ impl DiffLine {
 
 /// What the working-tree file is compared against.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum Base {
     /// The last commit: uncommitted changes.
@@ -66,6 +69,7 @@ impl Base {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "FileStatus"))]
 pub enum Status {
     /// Tracked with changes against the base.
     Modified,
@@ -78,6 +82,7 @@ pub enum Status {
 }
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct FileDiff {
     pub path: PathBuf,
     /// Path relative to the working directory when possible.
@@ -93,6 +98,7 @@ pub struct FileDiff {
     /// Branch compared against (`origin/main`) when the base is the default branch; `None`
     /// means HEAD, including when no default branch could be found.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional = nullable))]
     pub base: Option<String>,
 }
 

@@ -23,31 +23,39 @@ use crate::{
 
 /// What the agent asks: one or more forms, shown one after another.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Ask {
     /// Short heading for the whole questionnaire.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub title: Option<String>,
     pub forms: Vec<Form>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Form {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub title: Option<String>,
     /// Context shown above the fields.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub description: Option<String>,
     pub fields: Vec<Field>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Field {
     /// Key of this field's value in the answer.
     pub id: String,
     pub label: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub help: Option<String>,
     #[serde(default = "yes")]
+    #[cfg_attr(test, ts(optional = nullable))]
     pub required: bool,
     #[serde(flatten)]
     pub kind: Kind,
@@ -58,23 +66,29 @@ fn yes() -> bool {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "FieldKind"))]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Kind {
     /// Free text; `multiline` for a paragraph (a PR description) rather than a line (a title).
     Text {
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(test, ts(optional))]
         placeholder: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(test, ts(optional))]
         default: Option<String>,
         #[serde(default)]
+        #[cfg_attr(test, ts(optional = nullable))]
         multiline: bool,
     },
     /// Pick one option (or several with `multiple`); `other` adds a free-text option.
     Choice {
         options: Vec<Choice>,
         #[serde(default)]
+        #[cfg_attr(test, ts(optional = nullable))]
         multiple: bool,
         #[serde(default)]
+        #[cfg_attr(test, ts(optional = nullable))]
         other: bool,
         /// Labels selected at first.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -83,33 +97,43 @@ pub enum Kind {
     /// Yes or no.
     Confirm {
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(test, ts(optional))]
         default: Option<bool>,
     },
     Number {
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(test, ts(optional))]
         min: Option<f64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(test, ts(optional))]
         max: Option<f64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(test, ts(optional))]
         default: Option<f64>,
     },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Choice {
     /// Shown, and returned as the value.
     pub label: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub description: Option<String>,
 }
 
 /// The user's response to an `ask` call.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Answer {
     /// Field values by id: strings, numbers, booleans, or string lists for multiple choice.
     /// Optional fields left empty are absent.
-    Form { values: Map<String, Value> },
+    Form {
+        #[cfg_attr(test, ts(type = "Record<string, Value>"))]
+        values: Map<String, Value>,
+    },
     /// The user replied in their own words instead of filling in the form.
     Text { text: String },
     /// The user closed the form without answering.
@@ -320,6 +344,16 @@ impl Tool for AskTool {
                 "required": ["forms"]
             }),
         }
+    }
+
+    fn summarize(&self, args: &Value) -> Option<String> {
+        Some(args.get("title").and_then(Value::as_str).map(str::to_owned).unwrap_or_else(|| {
+            let n = args
+                .pointer("/forms")
+                .and_then(Value::as_array)
+                .map_or(0, |f| f.iter().map(|f| f["fields"].as_array().map_or(0, Vec::len)).sum());
+            format!("{n} question{}", if n == 1 { "" } else { "s" })
+        }))
     }
 
     fn run<'a>(&'a self, args: Value, ctx: &'a ToolCtx) -> BoxFuture<'a, ToolOutput> {

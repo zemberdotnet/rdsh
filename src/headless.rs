@@ -67,8 +67,9 @@ fn print_event(ev: &AgentEvent, depth: usize) {
         {
             println!();
         }
-        AgentEvent::ToolStart { call } => {
-            eprintln!("{indent}▸ {} {}", call.name, summarize(&call.name, &call.arguments));
+        AgentEvent::ToolStart { call, summary } => {
+            let s = summary.as_deref().map(str::to_owned).unwrap_or_else(|| summarize(&call.name, &call.arguments));
+            eprintln!("{indent}▸ {} {s}", call.name);
         }
         AgentEvent::ToolEnd { output, duration_ms, .. } if output.is_error => {
             let first = output.content.lines().next().unwrap_or("");

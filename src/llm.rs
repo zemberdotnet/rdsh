@@ -10,6 +10,7 @@ pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 /// One function call requested by the model. `arguments` is the raw JSON text.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct ToolCall {
     pub id: String,
     pub name: String,
@@ -18,6 +19,7 @@ pub struct ToolCall {
 
 /// A conversation message. This is also the persisted form inside traces.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(tag = "role", rename_all = "snake_case")]
 pub enum Message {
     System {
@@ -37,14 +39,17 @@ pub enum Message {
     },
     Assistant {
         #[serde(default)]
+        #[cfg_attr(test, ts(optional = nullable))]
         content: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(test, ts(optional = nullable))]
         reasoning: Option<String>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         tool_calls: Vec<ToolCall>,
         /// Provider output items sent back verbatim later in the same turn (OpenAI's encrypted
         /// reasoning, which `store: false` requests cannot reference by id).
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[cfg_attr(test, ts(type = "unknown[]"))]
         replay: Vec<Value>,
     },
     Tool {
@@ -74,10 +79,12 @@ pub struct ToolSpec {
 
 /// Token accounting for one or more requests.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Usage {
     pub prompt_tokens: u64,
     pub completion_tokens: u64,
     #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
     pub cached_tokens: u64,
 }
 
@@ -108,6 +115,7 @@ pub struct Completion {
 /// How hard the model thinks before answering. DeepSeek takes `Off` as `thinking: disabled`
 /// and the others as `reasoning_effort`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum Effort {
     Off,

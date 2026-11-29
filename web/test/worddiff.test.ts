@@ -43,3 +43,14 @@ test("an edit_file call is drawn as a numbered diff with changed words marked", 
   assert.ok(rows.some((r) => r.text.includes("   7 fn a() {}")), "context keeps its number");
   assert.ok(rows.some((r) => r.text.includes("Edited src/a.rs:7")), "the tool's own output still shows");
 });
+
+test("edit_file layout prefers structured edit_line over regex scraping", () => {
+  const args = JSON.stringify({ path: "src/b.rs", old_string: "let x = 1;", new_string: "let x = 2;" });
+  const v = new SessionView(0, "s", "/p", "m");
+  const h = { subStarted() {}, subState() {} };
+  v.apply({ type: "tool_start", data: { call: { id: "c1", name: "edit_file", arguments: args }, summary: "src/b.rs" } }, h);
+  v.apply({ type: "tool_end", data: { call_id: "c1", output: { content: "ok", is_error: false, edit_line: 30 }, duration_ms: 3 } }, h);
+  const rows = layout(v.entries, 80, 0);
+  const diff = rows.filter((r) => r.bg === "del" || r.bg === "add");
+  assert.deepEqual(diff.map((r) => [r.g[0], r.text]), [["- ", "  30 let x = 1;"], ["+ ", "  30 let x = 2;"]]);
+});

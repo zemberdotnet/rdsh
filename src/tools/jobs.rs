@@ -408,6 +408,10 @@ impl Tool for JobOutput {
         true
     }
 
+    fn summarize(&self, args: &Value) -> Option<String> {
+        Some(args.get("id").map(|id| format!("job {id}")).unwrap_or_default())
+    }
+
     fn run<'a>(&'a self, args: Value, _ctx: &'a ToolCtx) -> BoxFuture<'a, ToolOutput> {
         Box::pin(async move {
             let id = match job_id(&args) {
@@ -437,6 +441,10 @@ impl Tool for JobKill {
             description: "Stop a background bash job and its child processes.".into(),
             parameters: id_schema(),
         }
+    }
+
+    fn summarize(&self, args: &Value) -> Option<String> {
+        Some(args.get("id").map(|id| format!("job {id}")).unwrap_or_default())
     }
 
     fn run<'a>(&'a self, args: Value, _ctx: &'a ToolCtx) -> BoxFuture<'a, ToolOutput> {

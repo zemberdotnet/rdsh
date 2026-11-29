@@ -38,6 +38,10 @@ impl Tool for ReadFile {
         true
     }
 
+    fn summarize(&self, args: &Value) -> Option<String> {
+        args.get("path").and_then(Value::as_str).map(str::to_owned)
+    }
+
     fn run<'a>(&'a self, args: Value, ctx: &'a ToolCtx) -> BoxFuture<'a, ToolOutput> {
         Box::pin(async move { ToolOutput::from_result(read(&args, ctx).await) })
     }
@@ -110,6 +114,10 @@ impl Tool for WriteFile {
         }
     }
 
+    fn summarize(&self, args: &Value) -> Option<String> {
+        args.get("path").and_then(Value::as_str).map(str::to_owned)
+    }
+
     fn run<'a>(&'a self, args: Value, ctx: &'a ToolCtx) -> BoxFuture<'a, ToolOutput> {
         Box::pin(async move {
             ToolOutput::from_result(async {
@@ -159,9 +167,13 @@ impl Tool for EditFile {
         }
     }
 
+    fn summarize(&self, args: &Value) -> Option<String> {
+        args.get("path").and_then(Value::as_str).map(str::to_owned)
+    }
+
     fn run<'a>(&'a self, args: Value, ctx: &'a ToolCtx) -> BoxFuture<'a, ToolOutput> {
         Box::pin(async move {
-            ToolOutput::from_result(async {
+            let res: Result<(String, usize), String> = async {
                 let raw = str_arg(&args, "path")?;
                 let old = str_arg(&args, "old_string")?;
                 let new = str_arg(&args, "new_string")?;
@@ -188,13 +200,20 @@ impl Tool for EditFile {
                 let line = text[..first].matches('\n').count() + 1;
                 let updated = if all { text.replace(old.as_str(), &new) } else { text.replacen(old.as_str(), &new, 1) };
                 tokio::fs::write(&path, updated).await.map_err(|e| format!("{raw}: {e}"))?;
-                Ok(format!(
-                    "Edited {raw}:{line} ({} replacement{})",
-                    if all { count } else { 1 },
-                    if all && count != 1 { "s" } else { "" }
+                Ok((
+                    format!(
+                        "Edited {raw}:{line} ({} replacement{})",
+                        if all { count } else { 1 },
+                        if all && count != 1 { "s" } else { "" }
+                    ),
+                    line,
                 ))
             }
-            .await)
+            .await;
+            match res {
+                Ok((msg, line)) => ToolOutput::ok(msg).with_edit_line(line),
+                Err(e) => ToolOutput::err(e),
+            }
         })
     }
 }

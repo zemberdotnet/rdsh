@@ -28,7 +28,7 @@ test("only paths the host confirms become file links", () => {
 });
 
 const diff: FileDiff = {
-  path: "/p/src/a.rs", rel: "src/a.rs", status: "Modified", added: 1, removed: 1, error: null, head_source: null,
+  path: "/p/src/a.rs", rel: "src/a.rs", status: "Modified", added: 1, removed: 1, error: null,
   diff: [
     { kind: "Hunk", text: "@@ -1,2 +1,2 @@", old: null, new: null },
     { kind: "Ctx", text: "fn a() {}", old: 1, new: 1 },

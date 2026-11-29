@@ -22,7 +22,7 @@ export interface Tool {
   /** `task` calls: the subagent's session, which Enter opens. */
   session?: string;
   /** `edit_file` calls: what was replaced, drawn as a diff. */
-  edit?: { path: string; old: string; new: string };
+  edit?: { path: string; old: string; new: string; line?: number };
 }
 
 /** Edits longer than this many diff lines start folded. */
@@ -144,13 +144,21 @@ export class SessionView {
     if (history.some((m) => m.role === "user")) this.push("info", `session ${this.id}`);
   }
 
-  private finishTool(e: Entry, output: string, failed: boolean, dur: number | null) {
+  private finishTool(
+    e: Entry,
+    output: string,
+    failed: boolean,
+    dur: number | null,
+    meta?: { edit_line?: number; subagent_session?: string },
+  ) {
     const t = e.tool!;
     t.status = failed ? "bad" : "ok";
     t.output = output;
     t.dur = dur;
-    // A finished task names its subagent's session on its first line (src/tools/task.rs).
+    if (meta?.subagent_session) t.session = meta.subagent_session;
+    // Fallback for historical traces: a finished task names its subagent's session on its first line (src/tools/task.rs).
     t.session ??= t.name === "task" ? output.match(/\[subagent session ([^\]\s]+)\]/)?.[1] : undefined;
+    if (t.edit && meta?.edit_line != null) t.edit.line = meta.edit_line;
     e.collapsed = lineCount(output) > COLLAPSED_OUTPUT_LINES
       || (!!t.edit && lineCount(t.edit.old) + lineCount(t.edit.new) > COLLAPSED_EDIT_LINES);
     this.touch(e);
@@ -230,7 +238,7 @@ export class SessionView {
       case "tool_start": {
         this.closeStreams();
         const c = ev.data.call;
-        this.toolEntries.set(c.id, this.push("tool", "", toolEntry(c.id, c.name, c.arguments)));
+        this.toolEntries.set(c.id, this.push("tool", "", toolEntry(c.id, c.name, c.arguments, ev.data.summary)));
         this.activity = `running ${c.name}`;
         break;
       }
@@ -247,7 +255,7 @@ export class SessionView {
       case "tool_end": {
         const { call_id, output, duration_ms } = ev.data;
         const e = this.toolEntries.get(call_id);
-        if (e) this.finishTool(e, output.content, output.is_error, duration_ms);
+        if (e) this.finishTool(e, output.content, output.is_error, duration_ms, output);
         const sub = this.subagentCalls.get(call_id);
         if (sub) {
           this.subagentCalls.delete(call_id);
@@ -262,8 +270,10 @@ export class SessionView {
         const e = this.toolEntries.get(call_id);
         if (!e) break;
         let line: string | null = null;
-        if (event.type === "tool_start") line = `↳ ${event.data.call.name} ${summarize(event.data.call.name, event.data.call.arguments)}`;
-        else if (event.type === "tool_end" && event.data.output.is_error) line = `  ✗ ${event.data.output.content.split("\n")[0]}`;
+        if (event.type === "tool_start") {
+          const sum = event.data.summary ?? summarize(event.data.call.name, event.data.call.arguments);
+          line = `↳ ${event.data.call.name} ${sum}`;
+        } else if (event.type === "tool_end" && event.data.output.is_error) line = `  ✗ ${event.data.output.content.split("\n")[0]}`;
         else if (event.type === "assistant" && event.data.usage) addUsage(this.usage, event.data.usage);
         if (line) {
           e.tool!.children.push(line);
@@ -323,8 +333,8 @@ function noteBody(text: string): string {
   return t.trim();
 }
 
-function toolEntry(callId: string, name: string, args: string): Tool {
-  const t: Tool = { callId, name, summary: summarize(name, args), status: "run", output: "", children: [], dur: null };
+function toolEntry(callId: string, name: string, args: string, summary?: string): Tool {
+  const t: Tool = { callId, name, summary: summary ?? summarize(name, args), status: "run", output: "", children: [], dur: null };
   if (name === "edit_file") {
     try {
       const a = JSON.parse(args);
