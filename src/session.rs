@@ -34,8 +34,15 @@ pub enum Start<'a> {
 /// @param cwd working directory for tools and prompts.
 /// @param provider model backend shared with subagents.
 /// @param start new session or one to resume from its trace.
+/// @param questions interactive question handle; when `Some`, registers the `ask` tool.
 /// @returns the agent; its history already holds any resumed messages.
-pub fn build(cfg: &Config, cwd: &Path, provider: Arc<dyn Provider>, start: Start<'_>) -> Result<Agent> {
+pub fn build(
+    cfg: &Config,
+    cwd: &Path,
+    provider: Arc<dyn Provider>,
+    start: Start<'_>,
+    questions: Option<Arc<tools::ask::Questions>>,
+) -> Result<Agent> {
     let dir = cfg.sessions_dir();
     let (session_id, trace, history, turn_model) = match start {
         Start::New => {
@@ -71,11 +78,13 @@ pub fn build(cfg: &Config, cwd: &Path, provider: Arc<dyn Provider>, start: Start
         Some(dir),
         session_id.clone(),
     )));
-    registry.add(Arc::new(tools::bash::Bash { background: true }));
-    registry.add(Arc::new(tools::jobs::JobOutput));
-    registry.add(Arc::new(tools::jobs::JobKill));
-    // Offered to the model only once a client that can answer attaches (`Agent::enable_questions`).
-    registry.add(Arc::new(tools::ask::AskTool));
+    let jobs = tools::jobs::Jobs::new(std::env::temp_dir().join("rdsh-jobs").join(&session_id));
+    registry.add(Arc::new(tools::bash::Bash::with_jobs(jobs.clone())));
+    registry.add(Arc::new(tools::jobs::JobOutput::new(jobs.clone())));
+    registry.add(Arc::new(tools::jobs::JobKill::new(jobs.clone())));
+    if let Some(q) = &questions {
+        registry.add(Arc::new(tools::ask::AskTool::new(q.clone())));
+    }
     let system_prompt = prompt::main(provider.model(), &registry);
     let provider_for_titles = provider.clone();
     let length = match cfg.length_routing {
@@ -99,6 +108,9 @@ pub fn build(cfg: &Config, cwd: &Path, provider: Arc<dyn Provider>, start: Start
         None => Agent::new(opts),
     };
     agent.model = turn_model;
-    agent.enable_jobs(tools::jobs::Jobs::new(std::env::temp_dir().join("rdsh-jobs").join(session_id)));
+    agent.enable_jobs(jobs);
+    if let Some(q) = questions {
+        agent.set_questions(q);
+    }
     Ok(agent)
 }

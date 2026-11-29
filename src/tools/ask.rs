@@ -248,7 +248,15 @@ impl Drop for Forget<'_> {
     }
 }
 
-pub struct AskTool;
+pub struct AskTool {
+    questions: Arc<Questions>,
+}
+
+impl AskTool {
+    pub fn new(questions: Arc<Questions>) -> Self {
+        Self { questions }
+    }
+}
 
 const DESCRIPTION: &str = "Ask the user one or more questions in a form and wait for the answers. Use it when you \
 need something only the user can decide or provide (a PR title, which of several approaches, names, values), \
@@ -316,15 +324,12 @@ impl Tool for AskTool {
 
     fn run<'a>(&'a self, args: Value, ctx: &'a ToolCtx) -> BoxFuture<'a, ToolOutput> {
         Box::pin(async move {
-            let Some(questions) = ctx.questions.clone() else {
-                return ToolOutput::err("no one can answer forms in this session; decide yourself or ask in your reply");
-            };
             let ask = match Ask::parse(args) {
                 Ok(a) => a,
                 Err(e) => return ToolOutput::err(e),
             };
-            let rx = questions.wait(&ctx.call_id);
-            let _forget = Forget(&questions, &ctx.call_id);
+            let rx = self.questions.wait(&ctx.call_id);
+            let _forget = Forget(&self.questions, &ctx.call_id);
             (ctx.sink)(AgentEvent::Question { call_id: ctx.call_id.clone(), ask: ask.clone() });
             // The agent races this against the user's interrupt.
             let answer = match rx.await {

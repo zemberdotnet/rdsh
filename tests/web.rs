@@ -65,8 +65,6 @@ fn ctx() -> ToolCtx {
         bash_timeout: Duration::from_secs(5),
         effort: Default::default(),
         model: None,
-        jobs: None,
-        questions: None,
     }
 }
 

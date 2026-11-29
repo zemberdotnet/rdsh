@@ -20,10 +20,10 @@ use anyhow::{Context, Result, bail};
 use tokio::{
     io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader},
     net::{UnixListener, UnixStream},
-    sync::mpsc::{self, UnboundedReceiver, UnboundedSender},
+    sync::mpsc::{self, Receiver, UnboundedSender},
 };
 
-use super::{Hub, Notice, Request};
+use super::{Hub, NOTICE_CHANNEL_CAPACITY, Notice, Request};
 
 /// Where the local hub listens: `$XDG_RUNTIME_DIR/rdsh/hub.sock`, or `/tmp/rdsh-<uid>/hub.sock`.
 pub fn default_socket() -> PathBuf {
@@ -101,6 +101,7 @@ where
     // When the reader ends it drops `req_tx`; the hub then drops this client and `notices`
     // closes, which ends the write loop below.
     let (req_tx, mut notices) = hub.connect();
+    let (err_tx, mut err_rx) = mpsc::channel::<Notice>(32);
     let reader_task = tokio::spawn(async move {
         let mut lines = BufReader::new(reader).lines();
         while let Ok(Some(line)) = lines.next_line().await {
@@ -113,12 +114,30 @@ where
                         break;
                     }
                 }
-                // Unknown or malformed requests are dropped; the client sees no reply.
-                Err(_) => continue,
+                Err(e) => {
+                    let _ = err_tx.try_send(Notice::Error {
+                        session_id: None,
+                        message: format!("invalid request JSON: {e}"),
+                    });
+                }
             }
         }
     });
-    while let Some(n) = notices.recv().await {
+    let mut err_open = true;
+    loop {
+        let n = tokio::select! {
+            n = notices.recv() => match n {
+                Some(n) => n,
+                None => break,
+            },
+            e = err_rx.recv(), if err_open => match e {
+                Some(e) => e,
+                None => {
+                    err_open = false;
+                    continue;
+                }
+            },
+        };
         let Ok(mut line) = serde_json::to_string(&n) else { continue };
         line.push('\n');
         if writer.write_all(line.as_bytes()).await.is_err() || writer.flush().await.is_err() {
@@ -132,13 +151,13 @@ where
 ///
 /// @returns the same channel pair as [`Hub::connect`]; the notice receiver closes when the
 /// stream ends.
-pub fn client<R, W>(reader: R, mut writer: W) -> (UnboundedSender<Request>, UnboundedReceiver<Notice>)
+pub fn client<R, W>(reader: R, mut writer: W) -> (UnboundedSender<Request>, Receiver<Notice>)
 where
     R: AsyncRead + Unpin + Send + 'static,
     W: AsyncWrite + Unpin + Send + 'static,
 {
     let (req_tx, mut req_rx) = mpsc::unbounded_channel::<Request>();
-    let (ntx, nrx) = mpsc::unbounded_channel::<Notice>();
+    let (ntx, nrx) = mpsc::channel::<Notice>(NOTICE_CHANNEL_CAPACITY);
     tokio::spawn(async move {
         while let Some(req) = req_rx.recv().await {
             let Ok(mut line) = serde_json::to_string(&req) else { continue };
@@ -153,13 +172,15 @@ where
         while let Ok(Some(line)) = lines.next_line().await {
             match serde_json::from_str::<Notice>(&line) {
                 Ok(n) => {
-                    if ntx.send(n).is_err() {
+                    if ntx.send(n).await.is_err() {
                         break;
                     }
                 }
                 Err(e) => {
                     let message = format!("unreadable message from the hub: {e}");
-                    let _ = ntx.send(Notice::Error { session_id: None, message });
+                    if ntx.send(Notice::Error { session_id: None, message }).await.is_err() {
+                        break;
+                    }
                 }
             }
         }
@@ -168,7 +189,7 @@ where
 }
 
 /// Connects to a hub's socket.
-pub async fn connect_socket(socket: &Path) -> Result<(UnboundedSender<Request>, UnboundedReceiver<Notice>)> {
+pub async fn connect_socket(socket: &Path) -> Result<(UnboundedSender<Request>, Receiver<Notice>)> {
     let stream = UnixStream::connect(socket).await.with_context(|| format!("connecting to {}", socket.display()))?;
     let (r, w) = stream.into_split();
     Ok(client(r, w))
@@ -176,7 +197,7 @@ pub async fn connect_socket(socket: &Path) -> Result<(UnboundedSender<Request>, 
 
 /// Runs `program args…` and speaks the protocol over its stdin/stdout (for `ssh host rdsh
 /// connect`). The process is killed when the connection is dropped.
-pub fn connect_command(program: &str, args: &[String]) -> Result<(UnboundedSender<Request>, UnboundedReceiver<Notice>)> {
+pub fn connect_command(program: &str, args: &[String]) -> Result<(UnboundedSender<Request>, Receiver<Notice>)> {
     let mut child = tokio::process::Command::new(program)
         .args(args)
         .stdin(Stdio::piped())
@@ -189,7 +210,7 @@ pub fn connect_command(program: &str, args: &[String]) -> Result<(UnboundedSende
     let stdout = child.stdout.take().context("child stdout")?;
     let mut stderr = child.stderr.take().context("child stderr")?;
     let (req_tx, mut inner) = client(stdout, stdin);
-    let (ntx, nrx) = mpsc::unbounded_channel();
+    let (ntx, nrx) = mpsc::channel(NOTICE_CHANNEL_CAPACITY);
     let (done_tx, done_rx) = tokio::sync::oneshot::channel::<String>();
     // Owns the child for the connection's lifetime; reports why it ended if it failed.
     tokio::spawn(async move {
@@ -207,14 +228,14 @@ pub fn connect_command(program: &str, args: &[String]) -> Result<(UnboundedSende
     });
     tokio::spawn(async move {
         while let Some(n) = inner.recv().await {
-            if ntx.send(n).is_err() {
+            if ntx.send(n).await.is_err() {
                 return;
             }
         }
         if let Ok(reason) = done_rx.await
             && !reason.is_empty()
         {
-            let _ = ntx.send(Notice::Error { session_id: None, message: format!("connection ended ({reason})") });
+            let _ = ntx.send(Notice::Error { session_id: None, message: format!("connection ended ({reason})") }).await;
         }
     });
     Ok((req_tx, nrx))

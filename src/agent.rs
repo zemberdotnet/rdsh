@@ -139,9 +139,6 @@ impl Agent {
     fn name_session(&mut self, input: &str, sink: &EventSink) {
         let (Some(titler), Some(trace)) = (self.opts.titler.take(), self.opts.trace.as_ref()) else { return };
         let path = title::path_for(&trace.path);
-        if path.exists() {
-            return;
-        }
         let first = self
             .history
             .iter()
@@ -152,9 +149,12 @@ impl Agent {
             .unwrap_or_else(|| input.to_owned());
         let sink = sink.clone();
         tokio::spawn(async move {
+            if tokio::fs::try_exists(&path).await.unwrap_or(false) {
+                return;
+            }
             // A failed title leaves the session unnamed; the rail falls back to its first message.
             if let Ok(t) = titler.title(&first).await {
-                match std::fs::write(&path, format!("{t}\n")) {
+                match tokio::fs::write(&path, format!("{t}\n")).await {
                     Ok(()) => sink(AgentEvent::Titled { title: t }),
                     Err(e) => sink(AgentEvent::Warning(format!("could not save the session title: {e}"))),
                 }
@@ -163,24 +163,26 @@ impl Agent {
     }
 
     fn bare(opts: AgentOptions, history: Vec<Message>) -> Self {
-        // `ask` is offered only once someone can answer (`enable_questions`).
-        let specs = opts.tools.specs().into_iter().filter(|s| s.name != "ask").collect();
+        let specs = opts.tools.specs();
         Self { opts, specs, history, usage: Usage::default(), effort: Effort::default(), model: None, diagrams: false, trace_failed: None, jobs: None, questions: None }
     }
 
-    /// Lets this agent's `bash` calls run as background jobs, which it hears about in notes.
+    /// Attaches background job tracking to this agent (for turn notes and cleanup on drop).
     pub fn enable_jobs(&mut self, jobs: Arc<Jobs>) {
         self.jobs = Some(jobs);
     }
 
-    /// Lets this agent's `ask` calls reach the user, and offers the tool to the model.
-    pub fn enable_questions(&mut self, questions: Arc<crate::tools::ask::Questions>) {
+    /// Attaches the interactive question handle owned by this agent's `AskTool`.
+    pub fn set_questions(&mut self, questions: Arc<crate::tools::ask::Questions>) {
         self.questions = Some(questions);
-        self.specs = self.opts.tools.specs();
     }
 
     pub fn jobs(&self) -> Option<&Arc<Jobs>> {
         self.jobs.as_ref()
+    }
+
+    pub fn questions(&self) -> Option<&Arc<crate::tools::ask::Questions>> {
+        self.questions.as_ref()
     }
 
     pub fn history(&self) -> &[Message] {
@@ -250,7 +252,8 @@ impl Agent {
     ///
     /// @returns None, without starting a turn, when no job has news.
     pub async fn run_job_turn(&mut self, sink: EventSink, cancel: CancellationToken) -> Option<TurnOutcome> {
-        let note = self.jobs.as_ref().filter(|j| j.has_news())?.turn_note()?;
+        let jobs = self.jobs.as_ref().filter(|j| j.has_news())?.clone();
+        let note = jobs.turn_note().await?;
         Some(self.turn(note, true, sink, cancel).await)
     }
 
@@ -299,7 +302,10 @@ impl Agent {
         {
             self.push(Message::Directive { content });
         }
-        if let Some(content) = self.jobs.as_ref().filter(|_| !jobs_note).and_then(|j| j.turn_note()) {
+        if !jobs_note
+            && let Some(jobs) = self.jobs.clone()
+            && let Some(content) = jobs.turn_note().await
+        {
             self.push(Message::Directive { content });
         }
         let mut last_text = String::new();
@@ -357,7 +363,9 @@ impl Agent {
             if cancel.is_cancelled() {
                 return self.finish(&sink, last_text, true, None);
             }
-            if let Some(content) = self.jobs.as_ref().and_then(|j| j.finished_note()) {
+            if let Some(jobs) = self.jobs.clone()
+                && let Some(content) = jobs.finished_note().await
+            {
                 sink(AgentEvent::JobsNote { text: content.clone() });
                 self.push(Message::Directive { content });
             }
@@ -366,17 +374,27 @@ impl Agent {
     }
 
     async fn run_tools(&self, calls: &[ToolCall], sink: &EventSink, cancel: &CancellationToken) -> Vec<(ToolOutput, u64)> {
-        let parallel = calls.len() > 1
-            && calls.iter().all(|c| self.opts.tools.get(&c.name).is_some_and(|t| t.parallel_safe()));
-        if parallel {
-            futures_util::future::join_all(calls.iter().map(|c| self.run_tool(c, sink, cancel))).await
-        } else {
-            let mut out = Vec::with_capacity(calls.len());
-            for c in calls {
-                out.push(self.run_tool(c, sink, cancel).await);
+        let mut out = Vec::with_capacity(calls.len());
+        let mut i = 0;
+        while i < calls.len() {
+            let is_parallel = |c: &ToolCall| self.opts.tools.get(&c.name).is_some_and(|t| t.parallel_safe());
+            if is_parallel(&calls[i]) {
+                let start = i;
+                while i < calls.len() && is_parallel(&calls[i]) {
+                    i += 1;
+                }
+                let batch = &calls[start..i];
+                if batch.len() == 1 {
+                    out.push(self.run_tool(&batch[0], sink, cancel).await);
+                } else {
+                    out.extend(futures_util::future::join_all(batch.iter().map(|c| self.run_tool(c, sink, cancel))).await);
+                }
+            } else {
+                out.push(self.run_tool(&calls[i], sink, cancel).await);
+                i += 1;
             }
-            out
         }
+        out
     }
 
     async fn run_tool(&self, call: &ToolCall, sink: &EventSink, cancel: &CancellationToken) -> (ToolOutput, u64) {
@@ -401,8 +419,6 @@ impl Agent {
                         bash_timeout: self.opts.bash_timeout,
                         effort: self.effort,
                         model: self.model.clone(),
-                        jobs: self.jobs.clone(),
-                        questions: self.questions.clone(),
                     };
                     tokio::select! {
                         biased;

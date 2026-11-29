@@ -3,6 +3,8 @@
 //! Every type here is serializable so the same messages can cross a socket unchanged when the
 //! hub runs in its own process (`rdsh serve`) or on another machine.
 
+use std::sync::Arc;
+
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -126,10 +128,29 @@ pub struct Snapshot {
     pub model: String,
     /// Working directory of the session on its host.
     pub cwd: String,
-    pub history: Vec<Message>,
+    #[serde(with = "arc_vec")]
+    pub history: Vec<Arc<Message>>,
     pub turn: Vec<AgentEvent>,
     pub running: bool,
     pub usage: Usage,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub queued: Vec<QueuedTurn>,
+}
+
+mod arc_vec {
+    use std::sync::Arc;
+
+    use serde::{Deserialize, Deserializer, Serialize, Serializer, ser::SerializeSeq};
+
+    pub fn serialize<T: Serialize, S: Serializer>(v: &[Arc<T>], s: S) -> Result<S::Ok, S::Error> {
+        let mut seq = s.serialize_seq(Some(v.len()))?;
+        for item in v {
+            seq.serialize_element(item.as_ref())?;
+        }
+        seq.end()
+    }
+
+    pub fn deserialize<'de, T: Deserialize<'de>, D: Deserializer<'de>>(d: D) -> Result<Vec<Arc<T>>, D::Error> {
+        Vec::<T>::deserialize(d).map(|v| v.into_iter().map(Arc::new).collect())
+    }
 }

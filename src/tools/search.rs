@@ -13,6 +13,7 @@ use crate::llm::{BoxFuture, ToolSpec};
 const MAX_GLOB_RESULTS: usize = 500;
 const MAX_GREP_MATCHES: usize = 300;
 const MAX_MATCH_LINE_CHARS: usize = 300;
+const MAX_GREP_FILE_BYTES: u64 = 10 * 1024 * 1024;
 
 fn walker(root: &Path) -> ignore::Walk {
     ignore::WalkBuilder::new(root)
@@ -158,6 +159,10 @@ fn grep(cwd: &Path, root: &Path, pattern: &str, filter: Option<&str>, ci: bool) 
         {
             continue;
         }
+        let Ok(meta) = std::fs::metadata(path) else { continue };
+        if meta.len() > MAX_GREP_FILE_BYTES {
+            continue;
+        }
         let Ok(bytes) = std::fs::read(path) else { continue };
         if bytes[..bytes.len().min(8000)].contains(&0) {
             continue;
@@ -185,4 +190,33 @@ fn grep(cwd: &Path, root: &Path, pattern: &str, filter: Option<&str>, ci: bool) 
         out.push(format!("… {} more matches; narrow the pattern or path", total - out.len()));
     }
     Ok(out.join("\n"))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{Seek, SeekFrom, Write};
+
+    use super::*;
+
+    #[test]
+    fn grep_skips_oversized_files_cleanly() {
+        let dir = tempfile::tempdir().unwrap();
+        let small = dir.path().join("small.txt");
+        std::fs::write(&small, "needle in small file\n").unwrap();
+
+        let huge = dir.path().join("huge.txt");
+        let mut f = std::fs::File::create(&huge).unwrap();
+        f.seek(SeekFrom::Start(MAX_GREP_FILE_BYTES)).unwrap();
+        f.write_all(b"needle in huge file\n").unwrap();
+        drop(f);
+        assert!(std::fs::metadata(&huge).unwrap().len() > MAX_GREP_FILE_BYTES);
+
+        let out = grep(dir.path(), dir.path(), "needle", None, false).unwrap();
+        assert!(out.contains("small.txt:1: needle in small file"), "{out}");
+        assert!(!out.contains("huge.txt"), "oversized file should be skipped: {out}");
+
+        // Searching only the oversized file returns no matches rather than failing or OOMing.
+        let only_huge = grep(dir.path(), &huge, "needle", None, false).unwrap();
+        assert_eq!(only_huge, "No matches for needle");
+    }
 }

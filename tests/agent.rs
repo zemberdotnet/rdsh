@@ -417,11 +417,11 @@ async fn the_browser_turn_tells_the_model_about_diagrams_once() {
 async fn ask_is_offered_only_when_someone_can_answer() {
     let dir = tempfile::tempdir().unwrap();
     let provider = Arc::new(ScriptedProvider::new([Message::assistant("a", vec![]), Message::assistant("b", vec![])]));
-    let mut tools = tools::builtin();
-    tools.add(Arc::new(rdsh::tools::ask::AskTool));
-    let mut agent = Agent::new(AgentOptions {
+
+    // Headless agent: no Questions handle, so AskTool is not registered.
+    let mut headless = Agent::new(AgentOptions {
         provider: provider.clone(),
-        tools: Arc::new(tools),
+        tools: Arc::new(tools::builtin()),
         system_prompt: "sys".into(),
         max_steps: 3,
         cwd: dir.path().to_path_buf(),
@@ -432,11 +432,172 @@ async fn ask_is_offered_only_when_someone_can_answer() {
         titler: None,
     });
     let (sink, _) = collecting_sink();
-    agent.run_turn("headless".into(), sink, CancellationToken::new()).await;
-    agent.enable_questions(Arc::new(rdsh::tools::ask::Questions::default()));
+    headless.run_turn("headless".into(), sink, CancellationToken::new()).await;
+
+    // Interactive agent: Questions is injected into AskTool and wired onto the agent.
+    let questions = Arc::new(rdsh::tools::ask::Questions::default());
+    let mut interactive_tools = tools::builtin();
+    interactive_tools.add(Arc::new(rdsh::tools::ask::AskTool::new(questions.clone())));
+    let mut interactive = Agent::new(AgentOptions {
+        provider: provider.clone(),
+        tools: Arc::new(interactive_tools),
+        system_prompt: "sys".into(),
+        max_steps: 3,
+        cwd: dir.path().to_path_buf(),
+        bash_timeout: Duration::from_secs(5),
+        max_tool_output: 30_000,
+        trace: None,
+        length: None,
+        titler: None,
+    });
+    interactive.set_questions(questions);
+    assert!(headless.questions().is_none());
+    assert!(interactive.questions().is_some());
     let (sink, _) = collecting_sink();
-    agent.run_turn("in a client".into(), sink, CancellationToken::new()).await;
+    interactive.run_turn("in a client".into(), sink, CancellationToken::new()).await;
+
     let offered = provider.tool_names();
     assert!(!offered[0].iter().any(|t| t == "ask"), "nobody to answer: not offered");
     assert!(offered[1].iter().any(|t| t == "ask"));
+}
+
+#[tokio::test]
+async fn contiguous_parallel_tool_calls_batch_around_non_parallel_calls() {
+    use rdsh::{
+        llm::{BoxFuture, ToolSpec},
+        tools::{Registry, Tool, ToolCtx, ToolOutput},
+    };
+    use tokio::sync::Barrier;
+
+    struct BarrierRead {
+        barrier: Arc<Barrier>,
+        log: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl Tool for BarrierRead {
+        fn spec(&self) -> ToolSpec {
+            ToolSpec {
+                name: "par_read".into(),
+                description: "parallel read".into(),
+                parameters: serde_json::json!({"type": "object", "properties": {"id": {"type": "string"}, "sync": {"type": "boolean"}}}),
+            }
+        }
+
+        fn parallel_safe(&self) -> bool {
+            true
+        }
+
+        fn run<'a>(&'a self, args: serde_json::Value, _ctx: &'a ToolCtx) -> BoxFuture<'a, ToolOutput> {
+            Box::pin(async move {
+                let id = args["id"].as_str().unwrap().to_owned();
+                let sync = args["sync"].as_bool().unwrap_or(false);
+                self.log.lock().unwrap().push(format!("start:{id}"));
+                if sync {
+                    tokio::time::timeout(Duration::from_secs(3), self.barrier.wait())
+                        .await
+                        .expect("first two parallel calls must run concurrently");
+                }
+                self.log.lock().unwrap().push(format!("end:{id}"));
+                ToolOutput::ok(format!("ok:{id}"))
+            })
+        }
+    }
+
+    struct SeqWrite {
+        log: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl Tool for SeqWrite {
+        fn spec(&self) -> ToolSpec {
+            ToolSpec {
+                name: "seq_write".into(),
+                description: "sequential write".into(),
+                parameters: serde_json::json!({"type": "object", "properties": {"id": {"type": "string"}}}),
+            }
+        }
+
+        fn parallel_safe(&self) -> bool {
+            false
+        }
+
+        fn run<'a>(&'a self, args: serde_json::Value, _ctx: &'a ToolCtx) -> BoxFuture<'a, ToolOutput> {
+            Box::pin(async move {
+                let id = args["id"].as_str().unwrap().to_owned();
+                self.log.lock().unwrap().push(format!("start:{id}"));
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                self.log.lock().unwrap().push(format!("end:{id}"));
+                ToolOutput::ok(format!("ok:{id}"))
+            })
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let mut reg = Registry::default();
+    reg.add(Arc::new(BarrierRead { barrier: Arc::new(Barrier::new(2)), log: log.clone() }));
+    reg.add(Arc::new(SeqWrite { log: log.clone() }));
+
+    let provider = Arc::new(ScriptedProvider::new([
+        Message::assistant(
+            "",
+            vec![
+                call("c1", "par_read", serde_json::json!({"id": "r1", "sync": true})),
+                call("c2", "par_read", serde_json::json!({"id": "r2", "sync": true})),
+                call("c3", "seq_write", serde_json::json!({"id": "w1"})),
+                call("c4", "par_read", serde_json::json!({"id": "r3", "sync": false})),
+            ],
+        ),
+        Message::assistant("done", vec![]),
+    ]));
+    let mut agent = Agent::new(AgentOptions {
+        provider: provider.clone(),
+        tools: Arc::new(reg),
+        system_prompt: "sys".into(),
+        max_steps: 5,
+        cwd: dir.path().to_path_buf(),
+        bash_timeout: Duration::from_secs(5),
+        max_tool_output: 30_000,
+        trace: None,
+        length: None,
+        titler: None,
+    });
+    let (sink, _) = collecting_sink();
+    let out = agent.run_turn("go".into(), sink, CancellationToken::new()).await;
+    assert_eq!(out.text, "done");
+
+    let events = log.lock().unwrap().clone();
+    // Both r1 and r2 must finish before w1 starts, and w1 must finish before r3 starts.
+    let pos = |label: &str| events.iter().position(|e| e == label).unwrap_or_else(|| panic!("missing {label} in {events:?}"));
+    assert!(pos("end:r1") < pos("start:w1"), "{events:?}");
+    assert!(pos("end:r2") < pos("start:w1"), "{events:?}");
+    assert!(pos("end:w1") < pos("start:r3"), "{events:?}");
+
+    // Tool outputs are recorded in original call order.
+    let tool_results: Vec<String> = agent
+        .history()
+        .iter()
+        .filter_map(|m| match m {
+            Message::Tool { content, .. } => Some(content.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(tool_results, ["ok:r1", "ok:r2", "ok:w1", "ok:r3"]);
+}
+
+#[tokio::test]
+async fn subagent_system_prompt_uses_active_model_override() {
+    let dir = tempfile::tempdir().unwrap();
+    let provider = Arc::new(ScriptedProvider::new([
+        Message::assistant("", vec![call("t1", "task", serde_json::json!({"description": "check", "prompt": "hi"}))]),
+        Message::assistant("sub ok", vec![]),
+        Message::assistant("done", vec![]),
+    ]));
+    let mut agent = agent_with(provider.clone(), dir.path(), None);
+    agent.model = Some("override-model".into());
+    let (sink, _) = collecting_sink();
+    let out = agent.run_turn("go".into(), sink, CancellationToken::new()).await;
+    assert_eq!(out.text, "done");
+    let sub_req = &provider.requests()[1];
+    let Message::System { content } = &sub_req[0] else { panic!("expected system message") };
+    assert!(content.contains("override-model"), "subagent prompt should reflect active model: {content}");
 }

@@ -13,7 +13,7 @@ use rdsh::{
     llm::{self, Effort, Message, Provider, ScriptedProvider},
     tools, trace,
 };
-use tokio::sync::{Semaphore, mpsc::UnboundedReceiver};
+use tokio::sync::{Semaphore, mpsc::Receiver};
 
 fn options(provider: Arc<dyn Provider>, cwd: &Path, t: trace::Trace) -> AgentOptions {
     AgentOptions {
@@ -52,12 +52,12 @@ fn hub(provider: Arc<dyn Provider>, dir: PathBuf, builds: Arc<AtomicUsize>) -> H
     Hub::new(factory, Some(dir))
 }
 
-async fn next(rx: &mut UnboundedReceiver<Notice>) -> Notice {
+async fn next(rx: &mut Receiver<Notice>) -> Notice {
     tokio::time::timeout(Duration::from_secs(5), rx.recv()).await.expect("notice in time").expect("hub alive")
 }
 
 /// Skips `Sessions` and `Hello` notices.
-async fn next_non_list(rx: &mut UnboundedReceiver<Notice>) -> Notice {
+async fn next_non_list(rx: &mut Receiver<Notice>) -> Notice {
     loop {
         match next(rx).await {
             Notice::Sessions { .. } | Notice::Hello { .. } => continue,
@@ -67,7 +67,7 @@ async fn next_non_list(rx: &mut UnboundedReceiver<Notice>) -> Notice {
 }
 
 /// Collects one session's events until its `TurnEnd`.
-async fn turn_events(rx: &mut UnboundedReceiver<Notice>) -> Vec<AgentEvent> {
+async fn turn_events(rx: &mut Receiver<Notice>) -> Vec<AgentEvent> {
     let mut out = Vec::new();
     loop {
         if let Notice::Event { event, .. } = next_non_list(rx).await {
@@ -213,7 +213,7 @@ async fn sessions_keep_running_without_viewers_and_resume_on_open() {
     }
     tx.send(Request::Open { session_id: id.clone() }).unwrap();
     let Notice::Opened { snapshot } = next_non_list(&mut rx).await else { panic!() };
-    assert!(snapshot.history.iter().any(|m| matches!(m, Message::Assistant { content, .. } if content == "done unattended")));
+    assert!(snapshot.history.iter().any(|m| matches!(m.as_ref(), Message::Assistant { content, .. } if content == "done unattended")));
 
     // A fresh hub (a restart) resumes the recorded session from its trace when opened.
     drop(tx);
@@ -366,11 +366,12 @@ async fn a_job_finishing_while_idle_starts_a_turn_and_keeps_the_hub_busy() {
     let p: Arc<dyn Provider> = provider.clone();
     let factory: Factory = Arc::new(move |_| {
         let mut opts = options(p.clone(), &d, trace::Trace::create(&d, "s1", "scripted", &d, None)?);
+        let jobs = tools::jobs::Jobs::new(d.join("jobs"));
         let mut reg = tools::builtin();
-        reg.add(Arc::new(tools::bash::Bash { background: true }));
+        reg.add(Arc::new(tools::bash::Bash::with_jobs(jobs.clone())));
         opts.tools = Arc::new(reg);
         let mut agent = Agent::new(opts);
-        agent.enable_jobs(tools::jobs::Jobs::new(d.join("jobs")));
+        agent.enable_jobs(jobs);
         Ok(agent)
     });
     let hub = Hub::new(factory, Some(dir.path().to_path_buf()));
@@ -389,7 +390,7 @@ async fn a_job_finishing_while_idle_starts_a_turn_and_keeps_the_hub_busy() {
 }
 
 /// Waits for a session event matching `f`, skipping the rest.
-async fn event_where(rx: &mut UnboundedReceiver<Notice>, f: impl Fn(&AgentEvent) -> bool) -> AgentEvent {
+async fn event_where(rx: &mut Receiver<Notice>, f: impl Fn(&AgentEvent) -> bool) -> AgentEvent {
     loop {
         if let Notice::Event { event, .. } = next_non_list(rx).await
             && f(&event)
@@ -403,7 +404,7 @@ async fn event_where(rx: &mut UnboundedReceiver<Notice>, f: impl Fn(&AgentEvent)
 async fn ask_waits_for_a_client_and_the_first_answer_wins() {
     use rdsh::{
         llm::ToolCall,
-        tools::ask::{Answer, AskTool},
+        tools::ask::{Answer, AskTool, Questions},
     };
     let dir = tempfile::tempdir().unwrap();
     let form = serde_json::json!({"title": "Open a PR", "forms": [{"fields": [
@@ -418,10 +419,13 @@ async fn ask_waits_for_a_client_and_the_first_answer_wins() {
     let p = provider.clone();
     let factory: Factory = Arc::new(move |_| {
         let mut opts = options(p.clone(), &d, trace::Trace::create(&d, "s1", "scripted", &d, None)?);
+        let questions = Arc::new(Questions::default());
         let mut tools = tools::builtin();
-        tools.add(Arc::new(AskTool));
+        tools.add(Arc::new(AskTool::new(questions.clone())));
         opts.tools = Arc::new(tools);
-        Ok(Agent::new(opts))
+        let mut agent = Agent::new(opts);
+        agent.set_questions(questions);
+        Ok(agent)
     });
     let hub = Hub::new(factory, Some(dir.path().to_path_buf()));
     let (a, mut a_rx) = hub.connect();
@@ -486,14 +490,14 @@ impl Provider for GatedProvider {
     }
 }
 
-async fn queue_notice(rx: &mut UnboundedReceiver<Notice>, id: &str) -> Vec<QueuedTurn> {
+async fn queue_notice(rx: &mut Receiver<Notice>, id: &str) -> Vec<QueuedTurn> {
     let notice = next_non_list(rx).await;
     let Notice::Queue { session_id, queued } = notice else { panic!("expected Queue, got {notice:?}") };
     assert_eq!(session_id, id);
     queued
 }
 
-async fn assert_edit_reply(rx: &mut UnboundedReceiver<Notice>, id: &str, turn: u64, accepted: bool) {
+async fn assert_edit_reply(rx: &mut Receiver<Notice>, id: &str, turn: u64, accepted: bool) {
     let notice = next_non_list(rx).await;
     let Notice::QueueEdited { session_id, turn_id, updated } = notice else { panic!("expected QueueEdited, got {notice:?}") };
     assert_eq!((session_id.as_str(), turn_id, updated), (id, turn, accepted));
@@ -698,4 +702,101 @@ async fn only_paths_that_are_files_on_the_host_resolve() {
     assert_eq!((request_id, back), (7, cwd));
     let expected = dir.path().join("src/main.rs").display().to_string();
     assert_eq!(found, vec![("src/main.rs".to_owned(), expected)], "directories and missing paths are not links");
+}
+
+#[tokio::test]
+async fn concurrent_open_deduplicates_in_flight_resume() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut t = trace::Trace::create(dir.path(), "s1", "scripted", dir.path(), None).unwrap();
+    t.record(trace::TraceEvent::Message { message: Message::user("hello") }).unwrap();
+    drop(t);
+
+    let builds = Arc::new(AtomicUsize::new(0));
+    let provider: Arc<dyn Provider> = Arc::new(ScriptedProvider::new([]));
+    let d = dir.path().to_path_buf();
+    let b = builds.clone();
+    let factory: Factory = Arc::new(move |kind| {
+        b.fetch_add(1, Ordering::SeqCst);
+        // Hold the blocking resume long enough for concurrent callers to arrive.
+        std::thread::sleep(Duration::from_millis(120));
+        match kind {
+            OpenKind::Resume(id) => {
+                let path = trace::find_session(&d, &id)?;
+                let loaded = trace::load(&path)?;
+                Ok(Agent::resume(options(provider.clone(), &d, trace::Trace::open_append(&path, &id)?), loaded.messages))
+            }
+            OpenKind::New(_) => unreachable!(),
+        }
+    });
+    let hub = Hub::new(factory, Some(dir.path().to_path_buf()));
+    let (a_tx, mut a_rx) = hub.connect();
+    let (b_tx, mut b_rx) = hub.connect();
+
+    a_tx.send(Request::Open { session_id: "s1".into() }).unwrap();
+    b_tx.send(Request::Open { session_id: "s1".into() }).unwrap();
+
+    let Notice::Opened { snapshot: sa } = next_non_list(&mut a_rx).await else { panic!("expected Opened for A") };
+    let Notice::Opened { snapshot: sb } = next_non_list(&mut b_rx).await else { panic!("expected Opened for B") };
+    assert_eq!(sa.session_id, "s1");
+    assert_eq!(sb.session_id, "s1");
+    assert_eq!(builds.load(Ordering::SeqCst), 1, "concurrent opens must deduplicate factory(Resume)");
+}
+
+#[tokio::test]
+async fn turn_boundaries_share_history_arcs_and_index_updates_without_disk_rescan() {
+    let dir = tempfile::tempdir().unwrap();
+    let provider = Arc::new(ScriptedProvider::new([
+        Message::assistant("first", vec![]),
+        Message::assistant("second", vec![]),
+    ]));
+    let hub = hub(provider, dir.path().to_path_buf(), Arc::new(AtomicUsize::new(0)));
+    let (tx, mut rx) = hub.connect();
+
+    tx.send(Request::New { cwd: None }).unwrap();
+    let Notice::Opened { snapshot: s0 } = next_non_list(&mut rx).await else { panic!() };
+    let id = s0.session_id.clone();
+
+    tx.send(Request::Send { session_id: id.clone(), text: "one".into(), effort: Effort::High, model: None, diagrams: false }).unwrap();
+    turn_events(&mut rx).await;
+
+    // Wait for idle Sessions broadcast after turn 1, then take a snapshot.
+    tx.send(Request::Open { session_id: id.clone() }).unwrap();
+    let Notice::Opened { snapshot: s1 } = next_non_list(&mut rx).await else { panic!() };
+    assert!(s1.history.len() >= 3);
+
+    // Drop a brand-new trace file directly on disk; turn 2's broadcast_sessions should NOT
+    // scan disk (so the external file stays unseen until Request::List).
+    let mut external = trace::Trace::create(dir.path(), "external-session", "scripted", dir.path(), None).unwrap();
+    external.record(trace::TraceEvent::Message { message: Message::user("from outside") }).unwrap();
+    drop(external);
+
+    tx.send(Request::Send { session_id: id.clone(), text: "two".into(), effort: Effort::High, model: None, diagrams: false }).unwrap();
+    turn_events(&mut rx).await;
+
+    // Wait for the post-turn Sessions broadcast.
+    let mut saw_external_on_turn = false;
+    loop {
+        if let Notice::Sessions { recorded, running, .. } = next(&mut rx).await {
+            if recorded.iter().any(|r| r.id == "external-session") {
+                saw_external_on_turn = true;
+            }
+            if !running.contains(&id) {
+                break;
+            }
+        }
+    }
+    assert!(!saw_external_on_turn, "broadcast_sessions must not scan disk on turn boundaries");
+
+    // Prior history entries keep their exact Arc pointers across turn boundaries.
+    tx.send(Request::Open { session_id: id.clone() }).unwrap();
+    let Notice::Opened { snapshot: s2 } = next_non_list(&mut rx).await else { panic!() };
+    assert!(s2.history.len() > s1.history.len());
+    for (before, after) in s1.history.iter().zip(s2.history.iter()) {
+        assert!(Arc::ptr_eq(before, after), "earlier history messages should not be deep-cloned");
+    }
+
+    // Request::List refreshes asynchronously from disk and picks up the external session.
+    tx.send(Request::List).unwrap();
+    let Notice::Sessions { recorded, .. } = next(&mut rx).await else { panic!() };
+    assert!(recorded.iter().any(|r| r.id == "external-session" && r.title == "from outside"));
 }

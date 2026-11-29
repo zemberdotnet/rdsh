@@ -4,8 +4,9 @@
 use std::{
     collections::HashSet,
     path::{Path, PathBuf},
-    process::Command,
 };
+
+use tokio::process::Command;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Kind {
@@ -87,10 +88,8 @@ pub struct FileDiff {
     pub full: Vec<DiffLine>,
     pub added: usize,
     pub removed: usize,
-    /// Set when the file could not be read (binary, missing, permission).
+    /// Set when the file could not be read (binary, missing, permission, oversized).
     pub error: Option<String>,
-    /// The base version of a modified file, for highlighting deleted lines.
-    pub head_source: Option<String>,
     /// Branch compared against (`origin/main`) when the base is the default branch; `None`
     /// means HEAD, including when no default branch could be found.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -98,21 +97,32 @@ pub struct FileDiff {
 }
 
 const MAX_FULL_LINES: usize = 50_000;
+const MAX_FILE_BYTES: u64 = 10 * 1024 * 1024;
 
-fn git(cwd: &Path, args: &[&str]) -> Option<(bool, String)> {
-    let out = Command::new("git").arg("-C").arg(cwd).args(args).output().ok()?;
+async fn git(cwd: &Path, args: &[&str]) -> Option<(bool, String)> {
+    let out = Command::new("git").arg("-C").arg(cwd).args(args).output().await.ok()?;
     Some((out.status.success(), String::from_utf8_lossy(&out.stdout).into_owned()))
 }
 
 /// The remote default branch (`origin/main`) and the commit where HEAD left it.
-fn default_base(dir: &Path) -> Option<(String, String)> {
+async fn default_base(dir: &Path) -> Option<(String, String)> {
     let symbolic = git(dir, &["rev-parse", "--abbrev-ref", "origin/HEAD"])
+        .await
         .filter(|(ok, s)| *ok && !s.trim().is_empty() && s.trim() != "origin/HEAD")
         .map(|(_, s)| s.trim().to_owned());
-    let branch = symbolic.into_iter().chain(["origin/main".to_owned(), "origin/master".to_owned()]).find(|b| {
-        git(dir, &["rev-parse", "--verify", "--quiet", &format!("{b}^{{commit}}")]).is_some_and(|(ok, _)| ok)
-    })?;
+    let mut branch = None;
+    for candidate in symbolic.into_iter().chain(["origin/main".to_owned(), "origin/master".to_owned()]) {
+        if git(dir, &["rev-parse", "--verify", "--quiet", &format!("{candidate}^{{commit}}")])
+            .await
+            .is_some_and(|(ok, _)| ok)
+        {
+            branch = Some(candidate);
+            break;
+        }
+    }
+    let branch = branch?;
     let fork = git(dir, &["merge-base", "HEAD", &branch])
+        .await
         .filter(|(ok, _)| *ok)
         .map_or_else(|| branch.clone(), |(_, s)| s.trim().to_owned());
     Some((branch, fork))
@@ -123,38 +133,57 @@ fn default_base(dir: &Path) -> Option<(String, String)> {
 /// @param cwd working directory (used for git and relative display paths).
 /// @param path file to show; need not be tracked.
 /// @returns both views; never fails, problems are reported in `error`.
-pub fn load(cwd: &Path, path: &Path) -> FileDiff {
-    load_against(cwd, path, Base::Head)
+pub async fn load(cwd: &Path, path: &Path) -> FileDiff {
+    load_against(cwd, path, Base::Head).await
 }
 
 /// Like [`load`], comparing against `base`. Without a default branch it falls back to HEAD and
 /// leaves `FileDiff::base` unset.
-pub fn load_against(cwd: &Path, path: &Path, base: Base) -> FileDiff {
+pub async fn load_against(cwd: &Path, path: &Path, base: Base) -> FileDiff {
     let rel = path.strip_prefix(cwd).unwrap_or(path).to_string_lossy().into_owned();
-    let dir = path.parent().filter(|p| p.is_dir()).unwrap_or(cwd);
+    let dir = match path.parent() {
+        Some(p) if tokio::fs::metadata(p).await.is_ok_and(|m| m.is_dir()) => p,
+        _ => cwd,
+    };
     let p = path.to_string_lossy();
-    let in_repo = git(dir, &["rev-parse", "--is-inside-work-tree"]).is_some_and(|(ok, s)| ok && s.trim() == "true");
+    let in_repo = git(dir, &["rev-parse", "--is-inside-work-tree"])
+        .await
+        .is_some_and(|(ok, s)| ok && s.trim() == "true");
     let (label, rev) = match base {
-        Base::Default if in_repo => default_base(dir).map_or((None, "HEAD".to_owned()), |(b, r)| (Some(b), r)),
+        Base::Default if in_repo => default_base(dir).await.map_or((None, "HEAD".to_owned()), |(b, r)| (Some(b), r)),
         _ => (None, "HEAD".to_owned()),
     };
     let (status, diff_text) = if !in_repo {
         (Status::NoRepo, String::new())
-    } else if !git(dir, &["ls-files", "--error-unmatch", "--", &p]).is_some_and(|(ok, _)| ok) {
+    } else if !git(dir, &["ls-files", "--error-unmatch", "--", &p]).await.is_some_and(|(ok, _)| ok) {
         (Status::Untracked, String::new())
     } else {
         let args = ["diff", "--no-color", "--no-ext-diff", &rev, "--", &p];
-        let text = match git(dir, &args) {
+        let text = match git(dir, &args).await {
             Some((true, t)) => t,
             // No HEAD yet (fresh repository): compare against the index.
-            _ => git(dir, &["diff", "--no-color", "--no-ext-diff", "--", &p]).map(|(_, t)| t).unwrap_or_default(),
+            _ => git(dir, &["diff", "--no-color", "--no-ext-diff", "--", &p])
+                .await
+                .map(|(_, t)| t)
+                .unwrap_or_default(),
         };
         (if text.trim().is_empty() { Status::Clean } else { Status::Modified }, text)
     };
 
-    let (content, error) = match std::fs::read(path) {
-        Ok(b) if b[..b.len().min(8000)].contains(&0) => (String::new(), Some("binary file".to_owned())),
-        Ok(b) => (String::from_utf8_lossy(&b).into_owned(), None),
+    let (content, error) = match tokio::fs::metadata(path).await {
+        Ok(m) if m.len() > MAX_FILE_BYTES => (
+            String::new(),
+            Some(format!(
+                "file too large ({:.1} MiB; limit {} MiB)",
+                m.len() as f64 / (1024.0 * 1024.0),
+                MAX_FILE_BYTES / (1024 * 1024)
+            )),
+        ),
+        Ok(_) => match tokio::fs::read(path).await {
+            Ok(b) if b[..b.len().min(8000)].contains(&0) => (String::new(), Some("binary file".to_owned())),
+            Ok(b) => (String::from_utf8_lossy(&b).into_owned(), None),
+            Err(e) => (String::new(), Some(e.to_string())),
+        },
         Err(e) => (String::new(), Some(e.to_string())),
     };
 
@@ -188,12 +217,7 @@ pub fn load_against(cwd: &Path, path: &Path, base: Base) -> FileDiff {
             new: Some(i + 1),
         })
         .collect();
-    let head_source = (status == Status::Modified)
-        .then(|| path.file_name().map(|n| format!("{rev}:./{}", n.to_string_lossy())))
-        .flatten()
-        .and_then(|spec| git(dir, &["show", &spec]))
-        .and_then(|(ok, text)| ok.then_some(text));
-    FileDiff { path: path.to_owned(), rel, status, diff, full, added, removed, error, head_source, base: label }
+    FileDiff { path: path.to_owned(), rel, status, diff, full, added, removed, error, base: label }
 }
 
 /// Parses `git diff` output into typed lines with old/new line numbers.
@@ -247,12 +271,12 @@ pub fn parse_unified(text: &str) -> Vec<DiffLine> {
 }
 
 /// Files with uncommitted changes (`git status --porcelain`), as (status, path) pairs.
-pub fn changed_files(cwd: &Path) -> Vec<(String, String)> {
-    let Some((true, text)) = git(cwd, &["status", "--porcelain=v1", "--untracked-files=all"]) else {
+pub async fn changed_files(cwd: &Path) -> Vec<(String, String)> {
+    let Some((true, text)) = git(cwd, &["status", "--porcelain=v1", "--untracked-files=all"]).await else {
         return Vec::new();
     };
     // Porcelain paths are relative to the repository root.
-    let root = git(cwd, &["rev-parse", "--show-toplevel"]).map(|(_, s)| PathBuf::from(s.trim()));
+    let root = git(cwd, &["rev-parse", "--show-toplevel"]).await.map(|(_, s)| PathBuf::from(s.trim()));
     text.lines()
         .filter(|l| l.len() > 3)
         .map(|l| {
@@ -266,6 +290,8 @@ pub fn changed_files(cwd: &Path) -> Vec<(String, String)> {
 
 #[cfg(test)]
 mod tests {
+    use std::io::{Seek, SeekFrom, Write};
+
     use super::*;
 
     #[test]
@@ -283,5 +309,49 @@ mod tests {
             (Kind::Add, None, Some(4), "more"),
             (Kind::Ctx, Some(4), Some(5), "ctx2"),
         ]);
+    }
+
+    #[tokio::test]
+    async fn async_load_against_diffs_tracked_files_without_head_source_and_caps_huge_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        for args in [
+            vec!["init"],
+            vec!["config", "user.email", "test@example.com"],
+            vec!["config", "user.name", "Test"],
+        ] {
+            let out = std::process::Command::new("git").arg("-C").arg(root).args(args).output().unwrap();
+            assert!(out.status.success());
+        }
+        let tracked = root.join("hello.txt");
+        std::fs::write(&tracked, "line1\nline2\n").unwrap();
+        assert!(std::process::Command::new("git").arg("-C").arg(root).args(["add", "hello.txt"]).output().unwrap().status.success());
+        assert!(std::process::Command::new("git").arg("-C").arg(root).args(["commit", "-m", "init"]).output().unwrap().status.success());
+
+        // Modify the tracked file.
+        std::fs::write(&tracked, "line1\nchanged\nadded\n").unwrap();
+        let fd = load_against(root, &tracked, Base::Head).await;
+        assert_eq!(fd.status, Status::Modified);
+        assert_eq!(fd.rel, "hello.txt");
+        assert_eq!(fd.added, 2);
+        assert_eq!(fd.removed, 1);
+        assert!(fd.error.is_none());
+        let json = serde_json::to_value(&fd).unwrap();
+        assert!(json.get("head_source").is_none(), "head_source should be dropped: {json}");
+
+        // changed_files reports the modification asynchronously.
+        let changed = changed_files(root).await;
+        assert_eq!(changed, vec![("M".to_owned(), "hello.txt".to_owned())]);
+
+        // Huge file (> 10 MiB) is rejected via metadata size cap before reading.
+        let huge = root.join("huge.txt");
+        let mut f = std::fs::File::create(&huge).unwrap();
+        f.seek(SeekFrom::Start(MAX_FILE_BYTES)).unwrap();
+        f.write_all(b"tail\n").unwrap();
+        drop(f);
+        let fd_huge = load_against(root, &huge, Base::Head).await;
+        assert_eq!(fd_huge.status, Status::Untracked);
+        assert!(fd_huge.error.as_deref().is_some_and(|e| e.contains("too large")), "{:?}", fd_huge.error);
+        assert!(fd_huge.full.is_empty());
     }
 }

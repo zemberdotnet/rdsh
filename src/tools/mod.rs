@@ -57,11 +57,6 @@ pub struct ToolCtx {
     pub effort: crate::llm::Effort,
     /// Model override of the calling agent's turn.
     pub model: Option<String>,
-    /// Background jobs of the calling agent; `None` for subagents.
-    pub jobs: Option<Arc<jobs::Jobs>>,
-    /// Where `ask` waits for the user's answers; `None` when no one can answer (subagents,
-    /// `rdsh run`).
-    pub questions: Option<Arc<ask::Questions>>,
 }
 
 pub trait Tool: Send + Sync {
@@ -118,7 +113,7 @@ pub fn builtin() -> Registry {
     r.add(Arc::new(fs::ReadFile));
     r.add(Arc::new(fs::WriteFile));
     r.add(Arc::new(fs::EditFile));
-    r.add(Arc::new(bash::Bash { background: false }));
+    r.add(Arc::new(bash::Bash::new()));
     r.add(Arc::new(search::Glob));
     r.add(Arc::new(search::Grep));
     r
