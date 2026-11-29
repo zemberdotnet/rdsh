@@ -8,7 +8,7 @@ export interface CommandContext {
   pickModel(): void;
   setModel(model: string): void;
   addHost(spec: string): void;
-  restartHost(): void;
+  restart(target?: "all" | "web"): void;
   toggleRail(): void;
   openFile(path: string, line?: number): void;
   changedFiles(): void;
@@ -44,7 +44,9 @@ export function dispatchCommand(cmd: string, ctx: CommandContext): void {
       else ctx.addHost(arg);
       return;
     case "restart":
-      ctx.restartHost();
+      if (!arg) ctx.restart();
+      else if (arg === "all" || arg === "web") ctx.restart(arg);
+      else ctx.setFlash("usage: :restart [all|web]", true);
       return;
     case "rail":
       ctx.toggleRail();

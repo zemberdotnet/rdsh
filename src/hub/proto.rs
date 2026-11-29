@@ -86,7 +86,11 @@ pub enum Request {
 pub enum Notice {
     /// Sent first on every connection: the hub's build/version so a client can tell whether it
     /// is older or newer than the binary it was launched from.
-    Hello { version: String },
+    Hello {
+        version: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        build_id: Option<String>,
+    },
     /// Recorded sessions plus which of them the hub currently runs. Sent on `List` and whenever
     /// that set changes.
     Sessions { recorded: Vec<SessionInfo>, open: Vec<String>, running: Vec<String> },

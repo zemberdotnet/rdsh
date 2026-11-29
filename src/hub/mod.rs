@@ -22,7 +22,10 @@ use std::{
 };
 
 use anyhow::Result;
-use tokio::sync::mpsc::{self, Receiver, Sender, UnboundedSender};
+use tokio::sync::{
+    Notify,
+    mpsc::{self, Receiver, Sender, UnboundedSender},
+};
 
 pub use proto::{Notice, QueuedTurn, Request, Snapshot};
 
@@ -56,8 +59,10 @@ struct Inner {
     factory: Factory,
     sessions_dir: Option<PathBuf>,
     state: Mutex<State>,
-    /// Set by `Request::Restart`; the listener stops accepting clients and exits.
+    /// Set by `Request::Restart` or binary watcher; the listener stops accepting clients and exits.
     restart: AtomicBool,
+    /// Notified immediately on restart requests and whenever any turn finishes.
+    state_changed: Notify,
 }
 
 struct State {
@@ -109,6 +114,14 @@ impl State {
         let running = open.iter().filter(|id| self.sessions[*id].running).cloned().collect();
         Notice::Sessions { recorded, open, running }
     }
+
+    fn has_active_turns(&self) -> bool {
+        self.sessions.values().any(|s| s.running || !s.pending.is_empty())
+    }
+
+    fn has_background_jobs(&self) -> bool {
+        self.sessions.values().any(|s| s.jobs.as_ref().is_some_and(|j| j.any_running()))
+    }
 }
 
 struct Client {
@@ -151,6 +164,7 @@ impl Hub {
                 sessions_dir,
                 state: Mutex::new(State::new(index)),
                 restart: AtomicBool::new(false),
+                state_changed: Notify::new(),
             }),
         }
     }
@@ -168,7 +182,10 @@ impl Hub {
         let (ntx, nrx) = mpsc::channel(NOTICE_CHANNEL_CAPACITY);
         // Sent first on every connection so the client can compare versions before any
         // session traffic (upgrades key off this).
-        let _ = ntx.try_send(Notice::Hello { version: env!("CARGO_PKG_VERSION").to_owned() });
+        let _ = ntx.try_send(Notice::Hello {
+            version: env!("CARGO_PKG_VERSION").to_owned(),
+            build_id: Some(crate::self_update::BUILD_ID.to_owned()),
+        });
         let id = {
             let mut st = self.state();
             st.next_client += 1;
@@ -191,15 +208,55 @@ impl Hub {
         self.state().clients.len()
     }
 
-    /// Whether any session has active or pending turns or has background jobs running.
-    pub fn busy(&self) -> bool {
-        self.state()
-            .sessions
-            .values()
-            .any(|s| s.running || !s.pending.is_empty() || s.jobs.as_ref().is_some_and(|j| j.any_running()))
+    /// Whether any session has an active or pending turn.
+    pub fn has_active_turns(&self) -> bool {
+        self.state().has_active_turns()
     }
 
-    /// Whether `Request::Restart` has been received.
+    /// Whether any session has a background job still running.
+    pub fn has_background_jobs(&self) -> bool {
+        self.state().has_background_jobs()
+    }
+
+    /// Whether any session has active or pending turns or has background jobs running.
+    pub fn busy(&self) -> bool {
+        let st = self.state();
+        st.has_active_turns() || st.has_background_jobs()
+    }
+
+    /// Terminates all running background jobs across every session immediately.
+    pub fn kill_all_jobs(&self) {
+        let jobs: Vec<_> = self.state().sessions.values().filter_map(|s| s.jobs.clone()).collect();
+        for j in jobs {
+            j.kill_all();
+        }
+    }
+
+    /// Marks the hub as restarting, broadcasts `Notice::Restarting` once, and wakes the serve loop.
+    pub fn request_restart(&self) {
+        {
+            // Serialize the restart flag with enqueueing so every accepted turn is visible to the drain check.
+            let st = self.state();
+            if !self.inner.restart.swap(true, Ordering::SeqCst) {
+                let n = Notice::Restarting;
+                for c in &st.clients {
+                    c.send(n.clone());
+                }
+            }
+        }
+        self.inner.state_changed.notify_one();
+    }
+
+    /// Resolves when a restart is requested or a turn finishes.
+    pub async fn wait_state_change(&self) {
+        self.inner.state_changed.notified().await;
+    }
+
+    pub(super) fn notify_state_change(&self) {
+        self.inner.state_changed.notify_one();
+    }
+
+    /// Whether `Request::Restart` (or binary-change restart) has been triggered.
     pub fn restart_requested(&self) -> bool {
         self.inner.restart.load(Ordering::SeqCst)
     }
@@ -299,17 +356,7 @@ impl Hub {
             }
             Request::ChangedFiles { cwd } => fs_ops::changed_files(self.clone(), client, cwd),
             Request::ReadTrace { session_id } => self.read_trace_async(client, session_id),
-            Request::Restart => {
-                // Draining happens in the serve loop: it stops accepting new clients and exits
-                // once no session is busy. Serialize the restart flag with enqueueing so
-                // every accepted turn is visible to the drain check.
-                let st = self.state();
-                self.inner.restart.store(true, Ordering::SeqCst);
-                let n = Notice::Restarting;
-                for c in &st.clients {
-                    c.send(n.clone());
-                }
-            }
+            Request::Restart => self.request_restart(),
         }
     }
 

@@ -47,12 +47,12 @@ const keys = new Keys(app, view, input);
 
 // ------------------------------------------------------------------ connection
 
-let backoff = 500;
+let backoff = 200;
 function connect() {
   const proto = location.protocol === "https:" ? "wss:" : "ws:";
   const sock = new WebSocket(`${proto}//${location.host}/ws`);
   ws = sock;
-  sock.onopen = () => { backoff = 500; };
+  sock.onopen = () => { backoff = 200; };
   sock.onmessage = (ev) => {
     let m: ServerMsg;
     try {

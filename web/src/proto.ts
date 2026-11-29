@@ -67,7 +67,7 @@ export interface Snapshot {
 }
 
 export type Notice =
-  | { type: "hello"; version: string }
+  | { type: "hello"; version: string; build_id?: string }
   | { type: "sessions"; recorded: SessionInfo[]; open: string[]; running: string[] }
   | { type: "opened"; snapshot: Snapshot }
   | { type: "queue"; session_id: string; queued: QueuedTurn[] }
@@ -103,16 +103,21 @@ export interface HostSpec { name: string; local: boolean; dir: string | null }
 
 /** `rdsh web` → page. */
 export type ServerMsg =
-  | { type: "welcome"; version: string; cwd: string; effort: Effort; models: string[]; hosts: HostSpec[] }
+  | { type: "welcome"; version: string; build_id?: string; asset_hash?: string; cwd: string; effort: Effort; models: string[]; hosts: HostSpec[] }
   | { type: "host_added"; host: HostSpec }
   | { type: "notice"; host: number; notice: Notice }
   | { type: "disconnected"; host: number; reason: string | null }
+  | { type: "reload_assets"; asset_hash: string }
+  | { type: "restarting"; scope: string }
   | { type: "error"; message: string };
+
+export type RestartScope = "local" | "web" | "all" | { host: number };
 
 /** Page → `rdsh web`. */
 export type ClientMsg =
   | { type: "request"; host: number; request: Request }
-  | { type: "add_host"; spec: string };
+  | { type: "add_host"; spec: string }
+  | { type: "restart"; scope: RestartScope };
 
 // `ask` (src/tools/ask.rs): forms the agent puts in front of the user.
 

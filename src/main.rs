@@ -142,7 +142,7 @@ fn real_main() -> Result<i32> {
                 let sessions_dir = cfg.sessions_dir();
                 let factory = factory(cfg, cwd, provider);
                 runtime()?.block_on(async {
-                    net::serve(Hub::new(factory, Some(sessions_dir)), &socket, idle).await?;
+                    net::serve_with_watch(Hub::new(factory, Some(sessions_dir)), &socket, idle, true).await?;
                     Ok(0)
                 })
             }
@@ -221,7 +221,8 @@ fn run_ui(args: UiArgs) -> Result<i32> {
     };
     let (ssh_program, remote_command) = (cfg.ssh_program.clone(), cfg.remote_command.clone());
     let token_dir = socket.parent().map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
-    runtime()?.block_on(async move {
+    let exe_for_exec = exe.clone();
+    let (exit, bound_port) = runtime()?.block_on(async move {
         if net::connect_socket(&socket).await.is_err() {
             // Starting the hub: check the key here so the error is readable.
             providers::build(&cfg)?;
@@ -245,6 +246,7 @@ fn run_ui(args: UiArgs) -> Result<i32> {
         });
         let token = webview::load_token(&token_dir)?;
         let listener = webview::bind(args.port.unwrap_or(7357), args.port.is_none()).await?;
+        let bound_port = listener.local_addr()?.port();
         let mut url = webview::login_url(&listener, &token)?;
         if let Some(id) = &session {
             url.push_str(&format!("#local/{id}"));
@@ -253,9 +255,16 @@ fn run_ui(args: UiArgs) -> Result<i32> {
         if !args.no_open {
             rdsh::util::open_browser(&url);
         }
-        webview::serve(listener, settings, connector, token).await?;
-        Ok(0)
-    })
+        let exit = webview::serve_managed(listener, settings, connector, token, true).await?;
+        Ok::<_, anyhow::Error>((exit, bound_port))
+    })?;
+    if exit == webview::ServeExit::RestartWeb {
+        let raw_args: Vec<String> = std::env::args().skip(1).collect();
+        let reexec_args = reexec_web_args(&raw_args, bound_port);
+        eprintln!("rdsh web: restarting in-place on port {bound_port}…");
+        rdsh::self_update::exec_self(&exe_for_exec, &reexec_args)?;
+    }
+    Ok(0)
 }
 
 fn resolve_cwd(cwd: Option<&Path>) -> Result<PathBuf> {
@@ -281,6 +290,7 @@ async fn hub_status(socket: &Path) -> Result<i32> {
     };
     tx.send(Request::List).context("sending List to hub")?;
     let mut version: Option<String> = None;
+    let mut build_id: Option<String> = None;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     loop {
         let notice = tokio::time::timeout_at(deadline, rx.recv())
@@ -288,10 +298,16 @@ async fn hub_status(socket: &Path) -> Result<i32> {
             .context("timed out waiting for hub status")?
             .context("hub closed connection before replying")?;
         match notice {
-            Notice::Hello { version: v } => version = Some(v),
+            Notice::Hello { version: v, build_id: b } => {
+                version = Some(v);
+                build_id = b;
+            }
             Notice::Sessions { recorded, open, running } => {
                 let ver = version.as_deref().unwrap_or("unknown");
-                println!("hub: running (version {ver})");
+                match build_id.as_deref() {
+                    Some(b) => println!("hub: running (version {ver}, build {b})"),
+                    None => println!("hub: running (version {ver})"),
+                }
                 println!("socket: {}", socket.display());
                 println!("open sessions: {}", format_session_ids(&open));
                 println!("running sessions: {}", format_session_ids(&running));
@@ -336,6 +352,25 @@ async fn hub_restart(socket: &Path, action: &str) -> Result<i32> {
             }
         }
     }
+}
+
+/// Rebuilds `rdsh web` CLI arguments for in-place `exec`, pinning the bound port and `--no-open`.
+fn reexec_web_args(orig: &[String], port: u16) -> Vec<String> {
+    let mut out = Vec::with_capacity(orig.len() + 3);
+    let mut it = orig.iter();
+    while let Some(arg) = it.next() {
+        match arg.as_str() {
+            "--port" => {
+                let _ = it.next();
+            }
+            "--no-open" => {}
+            _ => out.push(arg.clone()),
+        }
+    }
+    out.push("--port".into());
+    out.push(port.to_string());
+    out.push("--no-open".into());
+    out
 }
 
 /// Remote hosts from the config plus `--host` flags (config names or `DEST[:DIR]`).
@@ -441,4 +476,22 @@ fn print_trace(path: &Path) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::reexec_web_args;
+
+    #[test]
+    fn reexec_web_args_pins_port_and_no_open() {
+        let orig: Vec<String> = ["web", "--host", "box", "--port", "7357", "--no-open", "-C", "/tmp"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        assert_eq!(
+            reexec_web_args(&orig, 9912),
+            vec!["web", "--host", "box", "-C", "/tmp", "--port", "9912", "--no-open"]
+        );
+        assert_eq!(reexec_web_args(&[], 7357), vec!["--port", "7357", "--no-open"]);
+    }
 }

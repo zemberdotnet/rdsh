@@ -226,8 +226,8 @@ impl Hub {
                     },
                     _ = job_finished(jobs.as_deref()) => false,
                 };
-                if !from_queue && !jobs.as_ref().is_some_and(|j| j.has_news()) {
-                    // Already reported mid-turn.
+                if !from_queue && (hub.restart_requested() || !jobs.as_ref().is_some_and(|j| j.has_news())) {
+                    // Already reported mid-turn, or the hub is restarting.
                     continue;
                 }
                 let cancel = CancellationToken::new();
@@ -265,6 +265,7 @@ impl Hub {
                     st.sessions.get_mut(&sid).expect("agent has a slot").turn_boundary(&agent, None);
                     st.index.touch(&sid);
                 }
+                hub.notify_state_change();
                 hub.broadcast_sessions();
             }
         });
