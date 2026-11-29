@@ -1,112 +1,23 @@
-use std::{path::PathBuf, process::ExitCode, sync::Arc};
+use std::{
+    path::{Path, PathBuf},
+    process::ExitCode,
+    sync::Arc,
+    time::Duration,
+};
 
 use anyhow::{Context, Result, bail};
+use clap::Parser;
 use rdsh::{
+    cli::{AuthCmd, Cli, Command, ConfigCmd, HubCmd, SessionCmd, UiArgs},
     config::{Config, HostConfig},
-    hub::{Factory, Hub, OpenKind, net},
     headless,
+    hub::{Factory, Hub, Notice, OpenKind, Request, net},
     llm::{Message, Provider},
     providers,
     session::{self, Start},
     trace,
     webview::{self, Connector, HostSpec, Settings},
 };
-
-const HELP: &str = "\
-rdsh — coding agent for DeepSeek and OpenAI models, in the browser
-
-USAGE:
-    rdsh [OPTIONS]                 the browser UI: serves it on 127.0.0.1 and opens it
-    rdsh run [OPTIONS] <PROMPT>    run one turn headless (stdout: answer, stderr: progress)
-    rdsh login [PROVIDER]          log in: chatgpt (subscription; --device for a code), openai
-                                   (API key) or deepseek (API key); asks when PROVIDER is omitted
-    rdsh logout [PROVIDER]         remove one provider's login, or all of them
-    rdsh web                       the same as `rdsh`
-    rdsh serve [--socket PATH]     run the session hub in the foreground (rdsh starts it on demand)
-    rdsh connect [--socket PATH]   relay stdin/stdout to the local hub (used over SSH)
-    rdsh sessions [--all]          list recorded sessions
-    rdsh trace [ID|last]           print a session trace as readable text
-
-OPTIONS:
-    -m, --model <MODEL>    model id (default: the last login's, env RDSH_MODEL)
-    -r, --resume <ID>      open a session by id, prefix, or `last`
-    -C, --cwd <DIR>        directory for new sessions (default: current)
-        --host <DEST[:DIR]>  also attach to the hub on an SSH host (repeatable; or a config host name)
-        --socket <PATH>    hub socket (default $XDG_RUNTIME_DIR/rdsh/hub.sock)
-        --port <N>         port (default 7357; another free one when taken)
-        --no-open          print the URL instead of opening a browser
-        --device           `rdsh login chatgpt`: sign in with a code instead of a redirect
-    -h, --help             show this help
-    -V, --version          show version
-
-ENVIRONMENT:
-    DEEPSEEK_API_KEY       API key; overrides `rdsh login` (also read from ./.env)
-    DEEPSEEK_BASE_URL      API base URL (default https://api.deepseek.com)
-    OPENAI_API_KEY         OpenAI API key; overrides `rdsh login chatgpt|openai`
-    OPENAI_BASE_URL        OpenAI API base URL (default https://api.openai.com/v1)
-    KAGI_API_KEY           enables the web_search and web_fetch tools (also read from ./.env)
-
-Config file: ~/.config/rdsh/config.json (see README).";
-
-struct Args {
-    command: Option<String>,
-    positional: Vec<String>,
-    model: Option<String>,
-    resume: Option<String>,
-    cwd: Option<PathBuf>,
-    all: bool,
-    hosts: Vec<String>,
-    socket: Option<PathBuf>,
-    port: Option<u16>,
-    no_open: bool,
-    device: bool,
-}
-
-fn parse_args() -> Result<Option<Args>> {
-    let mut a = Args {
-        command: None,
-        positional: Vec::new(),
-        model: None,
-        resume: None,
-        cwd: None,
-        all: false,
-        hosts: Vec::new(),
-        socket: None,
-        port: None,
-        no_open: false,
-        device: false,
-    };
-    let mut it = std::env::args().skip(1);
-    while let Some(arg) = it.next() {
-        let mut value = |name: &str| it.next().with_context(|| format!("{name} needs a value"));
-        match arg.as_str() {
-            "-h" | "--help" => {
-                println!("{HELP}");
-                return Ok(None);
-            }
-            "-V" | "--version" => {
-                println!("rdsh {}", env!("CARGO_PKG_VERSION"));
-                return Ok(None);
-            }
-            "-m" | "--model" => a.model = Some(value("--model")?),
-            "-r" | "--resume" => a.resume = Some(value("--resume")?),
-            "-C" | "--cwd" => a.cwd = Some(PathBuf::from(value("--cwd")?)),
-            "--all" => a.all = true,
-            "--host" => a.hosts.push(value("--host")?),
-            "--socket" => a.socket = Some(PathBuf::from(value("--socket")?)),
-            "--port" => a.port = Some(value("--port")?.parse().context("--port needs a number")?),
-            "--no-open" => a.no_open = true,
-            "--device" => a.device = true,
-            "--" => a.positional.extend(it.by_ref()),
-            s if s.starts_with('-') && s.len() > 1 => bail!("unknown option {s} (see --help)"),
-            "run" | "sessions" | "trace" | "login" | "logout" | "serve" | "connect" | "web" if a.command.is_none() && a.positional.is_empty() => {
-                a.command = Some(arg.clone())
-            }
-            _ => a.positional.push(arg.clone()),
-        }
-    }
-    Ok(Some(a))
-}
 
 fn main() -> ExitCode {
     match real_main() {
@@ -119,55 +30,16 @@ fn main() -> ExitCode {
 }
 
 fn real_main() -> Result<i32> {
-    let Some(args) = parse_args()? else { return Ok(0) };
-    let cwd = match &args.cwd {
-        Some(d) => d.canonicalize().with_context(|| format!("--cwd {}", d.display()))?,
-        None => std::env::current_dir()?,
-    };
-    let mut cfg = Config::load(&cwd)?;
-    if let Some(m) = &args.model {
-        cfg.model = m.clone();
-    }
-    match args.command.as_deref() {
-        Some("login") => {
-            let provider = args.positional.first().map(String::as_str);
-            let socket = args.socket.clone().unwrap_or_else(net::default_socket);
-            runtime()?.block_on(async {
-                let code = rdsh::auth::login(&cfg, provider, args.device).await?;
-                // A running hub keeps the default model it started with.
-                if std::os::unix::net::UnixStream::connect(&socket).is_ok() {
-                    eprintln!("The session hub is running with its old default model; `:restart` in the browser picks up this login.");
-                }
-                Ok(code)
-            })
-        }
-        Some("logout") => {
-            if rdsh::auth::logout(args.positional.first().map(String::as_str))? {
-                eprintln!("logged out ({})", rdsh::auth::credentials_path().display());
-            } else {
-                eprintln!("not logged in");
-            }
-            Ok(0)
-        }
-        Some("sessions") => {
-            for s in trace::list_sessions(&cfg.sessions_dir()) {
-                if !s.has_input || (s.parent.is_some() && !args.all) {
-                    continue;
-                }
-                println!("{}  {}", s.id, s.title);
-            }
-            Ok(0)
-        }
-        Some("trace") => {
-            let q = args.positional.first().map_or("last", String::as_str);
-            print_trace(&trace::find_session(&cfg.sessions_dir(), q)?)?;
-            Ok(0)
-        }
-        Some("run") => {
-            let prompt = args.positional.join(" ");
+    let cli = Cli::parse();
+    match cli.into_command() {
+        Command::Ui(args) => run_ui(args),
+        Command::Run(args) => {
+            let prompt = args.prompt.join(" ");
             if prompt.trim().is_empty() {
                 bail!("rdsh run needs a prompt");
             }
+            let cwd = resolve_cwd(args.cwd.as_deref())?;
+            let mut cfg = load_config(&cwd, args.model.as_deref())?;
             // Headless output usually feeds a script or another agent: no length routing.
             cfg.length_routing = false;
             runtime()?.block_on(async {
@@ -182,94 +54,294 @@ fn real_main() -> Result<i32> {
                 Ok(headless::run(agent, prompt).await)
             })
         }
-        Some("serve") => {
-            let socket = args.socket.clone().unwrap_or_else(net::default_socket);
-            let provider: Arc<dyn Provider> = providers::build(&cfg)?;
-            let idle = (cfg.serve_idle_secs > 0).then(|| std::time::Duration::from_secs(cfg.serve_idle_secs));
-            let sessions_dir = cfg.sessions_dir();
-            let factory = factory(cfg, cwd, provider);
-            runtime()?.block_on(async {
-                net::serve(Hub::new(factory, Some(sessions_dir)), &socket, idle).await?;
-                Ok(0)
-            })
-        }
-        Some("connect") => {
-            let socket = args.socket.clone().unwrap_or_else(net::default_socket);
-            let exe = std::env::current_exe().context("locating the rdsh binary")?;
-            runtime()?.block_on(async {
-                net::bridge(&socket, &exe).await?;
-                Ok(0)
-            })
-        }
-        // `rdsh` and `rdsh web`: the browser UI.
-        _ => {
-            if let Some(p) = args.positional.first() {
-                bail!("unexpected argument {p:?} (did you mean `rdsh run`?)");
+        Command::Auth(cmd) => match cmd {
+            AuthCmd::Login(args) => {
+                let cwd = std::env::current_dir()?;
+                let cfg = Config::load(&cwd)?;
+                let socket = args.socket.unwrap_or_else(net::default_socket);
+                runtime()?.block_on(async {
+                    let code = rdsh::auth::login(&cfg, args.provider.as_deref(), args.device).await?;
+                    // A running hub keeps the default model it started with.
+                    if std::os::unix::net::UnixStream::connect(&socket).is_ok() {
+                        eprintln!(
+                            "The session hub is running with its old default model; `rdsh hub restart` or `:restart` in the browser picks up this login."
+                        );
+                    }
+                    Ok(code)
+                })
             }
-            // A session to resume opens in the page (it fails here when it does not exist).
-            let session = match args.resume.as_deref() {
-                Some(q) => {
-                    let path = trace::find_session(&cfg.sessions_dir(), q)?;
-                    path.file_stem().map(|s| s.to_string_lossy().into_owned())
+            AuthCmd::Logout(args) => {
+                let provider = if args.all { None } else { args.provider.as_deref() };
+                if rdsh::auth::logout(provider)? {
+                    eprintln!("logged out ({})", rdsh::auth::credentials_path().display());
+                } else {
+                    eprintln!("not logged in");
                 }
-                None => None,
-            };
-            let socket = args.socket.clone().unwrap_or_else(net::default_socket);
-            let exe = std::env::current_exe().context("locating the rdsh binary")?;
-            let mut hosts = vec![HostSpec { name: "local".into(), local: true, dir: None, ssh: None }];
-            hosts.extend(remote_hosts(&cfg, &args)?.iter().map(HostSpec::remote));
-            let settings = Settings {
-                cwd: cwd.display().to_string(),
-                effort: cfg.effort,
-                models: cfg.models.clone(),
-                hosts,
-                assets_dir: std::env::var_os("RDSH_WEB_DIR").map(PathBuf::from),
-            };
-            let (ssh_program, remote_command) = (cfg.ssh_program.clone(), cfg.remote_command.clone());
-            let token_dir = socket.parent().map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
-            runtime()?.block_on(async move {
-                if net::connect_socket(&socket).await.is_err() {
-                    // Starting the hub: check the key here so the error is readable.
-                    providers::build(&cfg)?;
-                }
-                let connector: Connector = Arc::new(move |spec: HostSpec| {
-                    let (socket, exe) = (socket.clone(), exe.clone());
-                    let (ssh_program, remote_command) = (ssh_program.clone(), remote_command.clone());
-                    Box::pin(async move {
-                        match spec.ssh {
-                            None => {
-                                net::ensure_server(&socket, &exe).await?;
-                                net::connect_socket(&socket).await
-                            }
-                            Some(dest) => {
-                                let mut ssh_args = vec!["-T".to_owned(), dest];
-                                ssh_args.extend(remote_command);
-                                net::connect_command(&ssh_program, &ssh_args)
-                            }
-                        }
-                    })
-                });
-                let token = webview::load_token(&token_dir)?;
-                let listener = webview::bind(args.port.unwrap_or(7357), args.port.is_none()).await?;
-                let mut url = webview::login_url(&listener, &token)?;
-                if let Some(id) = &session {
-                    url.push_str(&format!("#local/{id}"));
-                }
-                eprintln!("rdsh web: {url}");
-                if !args.no_open {
-                    rdsh::util::open_browser(&url);
-                }
-                webview::serve(listener, settings, connector, token).await?;
                 Ok(0)
+            }
+            AuthCmd::Status => {
+                let cwd = std::env::current_dir()?;
+                let cfg = Config::load(&cwd)?;
+                println!("{}", rdsh::auth::format_status(&cfg)?);
+                Ok(0)
+            }
+        },
+        Command::Session(cmd) => match cmd {
+            SessionCmd::List(args) => {
+                let filter_cwd = args.cwd.as_deref().map(|d| resolve_cwd(Some(d))).transpose()?;
+                let cwd = match &filter_cwd {
+                    Some(d) => d.clone(),
+                    None => std::env::current_dir()?,
+                };
+                let cfg = Config::load(&cwd)?;
+                for s in trace::list_sessions(&cfg.sessions_dir()) {
+                    if !s.has_input || (s.parent.is_some() && !args.all) {
+                        continue;
+                    }
+                    if let Some(dir) = &filter_cwd {
+                        let matches = Path::new(&s.cwd) == dir.as_path()
+                            || std::fs::canonicalize(&s.cwd).ok().as_deref() == Some(dir.as_path());
+                        if !matches {
+                            continue;
+                        }
+                    }
+                    println!("{}  {}", s.id, s.title);
+                }
+                Ok(0)
+            }
+            SessionCmd::Trace(args) => {
+                let cwd = std::env::current_dir()?;
+                let cfg = Config::load(&cwd)?;
+                let path = trace::find_session(&cfg.sessions_dir(), &args.id)?;
+                if args.json {
+                    print_trace_json(&path)?;
+                } else {
+                    print_trace(&path)?;
+                }
+                Ok(0)
+            }
+            SessionCmd::Prune => {
+                let cwd = std::env::current_dir()?;
+                let cfg = Config::load(&cwd)?;
+                let removed = trace::prune_empty_sessions(&cfg.sessions_dir());
+                match removed {
+                    0 => println!("no empty sessions to prune"),
+                    1 => println!("pruned 1 empty session"),
+                    n => println!("pruned {n} empty sessions"),
+                }
+                Ok(0)
+            }
+        },
+        Command::Hub(cmd) => match cmd {
+            HubCmd::Serve(args) => {
+                let cwd = resolve_cwd(args.cwd.as_deref())?;
+                let cfg = load_config(&cwd, args.model.as_deref())?;
+                let socket = args.socket.unwrap_or_else(net::default_socket);
+                let provider: Arc<dyn Provider> = providers::build(&cfg)?;
+                let idle = (cfg.serve_idle_secs > 0).then(|| Duration::from_secs(cfg.serve_idle_secs));
+                let sessions_dir = cfg.sessions_dir();
+                let factory = factory(cfg, cwd, provider);
+                runtime()?.block_on(async {
+                    net::serve(Hub::new(factory, Some(sessions_dir)), &socket, idle).await?;
+                    Ok(0)
+                })
+            }
+            HubCmd::Connect(args) => {
+                let socket = args.socket.unwrap_or_else(net::default_socket);
+                let exe = std::env::current_exe().context("locating the rdsh binary")?;
+                runtime()?.block_on(async {
+                    net::bridge(&socket, &exe).await?;
+                    Ok(0)
+                })
+            }
+            HubCmd::Status(args) => {
+                let socket = args.socket.unwrap_or_else(net::default_socket);
+                runtime()?.block_on(hub_status(&socket))
+            }
+            HubCmd::Restart(args) => {
+                let socket = args.socket.unwrap_or_else(net::default_socket);
+                runtime()?.block_on(hub_restart(&socket, "restarting"))
+            }
+            HubCmd::Stop(args) => {
+                let socket = args.socket.unwrap_or_else(net::default_socket);
+                runtime()?.block_on(hub_restart(&socket, "stopping"))
+            }
+        },
+        Command::Config(cmd) => match cmd {
+            ConfigCmd::Show(args) => {
+                let cwd = resolve_cwd(args.cwd.as_deref())?;
+                let cfg = Config::load(&cwd)?;
+                println!("{}", cfg.format_redacted());
+                Ok(0)
+            }
+            ConfigCmd::Path(args) => {
+                let cwd = std::env::current_dir()?;
+                let sessions = Config::load(&cwd)
+                    .map(|c| c.sessions_dir())
+                    .unwrap_or_else(|_| Config::default().sessions_dir());
+                let socket = args.socket.unwrap_or_else(net::default_socket);
+                println!("config:      {}", rdsh::config::config_file_path().display());
+                println!("credentials: {}", rdsh::auth::credentials_path().display());
+                println!("sessions:    {}", sessions.display());
+                println!("socket:      {}", socket.display());
+                Ok(0)
+            }
+        },
+        Command::Serve(_)
+        | Command::Connect(_)
+        | Command::Login(_)
+        | Command::Logout(_)
+        | Command::Sessions(_)
+        | Command::Trace(_) => unreachable!("normalized by Cli::into_command"),
+    }
+}
+
+/// Launches the browser UI and local web server (`rdsh` / `rdsh ui` / `rdsh web`).
+fn run_ui(args: UiArgs) -> Result<i32> {
+    let cwd = resolve_cwd(args.cwd.as_deref())?;
+    let cfg = load_config(&cwd, args.model.as_deref())?;
+    // A session to resume opens in the page (it fails here when it does not exist).
+    let session = match args.resume.as_deref() {
+        Some(q) => {
+            let path = trace::find_session(&cfg.sessions_dir(), q)?;
+            path.file_stem().map(|s| s.to_string_lossy().into_owned())
+        }
+        None => None,
+    };
+    let socket = args.socket.clone().unwrap_or_else(net::default_socket);
+    let exe = std::env::current_exe().context("locating the rdsh binary")?;
+    let mut hosts = vec![HostSpec { name: "local".into(), local: true, dir: None, ssh: None }];
+    hosts.extend(remote_hosts(&cfg, &args.hosts)?.iter().map(HostSpec::remote));
+    let settings = Settings {
+        cwd: cwd.display().to_string(),
+        effort: cfg.effort,
+        models: cfg.models.clone(),
+        hosts,
+        assets_dir: std::env::var_os("RDSH_WEB_DIR").map(PathBuf::from),
+    };
+    let (ssh_program, remote_command) = (cfg.ssh_program.clone(), cfg.remote_command.clone());
+    let token_dir = socket.parent().map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+    runtime()?.block_on(async move {
+        if net::connect_socket(&socket).await.is_err() {
+            // Starting the hub: check the key here so the error is readable.
+            providers::build(&cfg)?;
+        }
+        let connector: Connector = Arc::new(move |spec: HostSpec| {
+            let (socket, exe) = (socket.clone(), exe.clone());
+            let (ssh_program, remote_command) = (ssh_program.clone(), remote_command.clone());
+            Box::pin(async move {
+                match spec.ssh {
+                    None => {
+                        net::ensure_server(&socket, &exe).await?;
+                        net::connect_socket(&socket).await
+                    }
+                    Some(dest) => {
+                        let mut ssh_args = vec!["-T".to_owned(), dest];
+                        ssh_args.extend(remote_command);
+                        net::connect_command(&ssh_program, &ssh_args)
+                    }
+                }
             })
+        });
+        let token = webview::load_token(&token_dir)?;
+        let listener = webview::bind(args.port.unwrap_or(7357), args.port.is_none()).await?;
+        let mut url = webview::login_url(&listener, &token)?;
+        if let Some(id) = &session {
+            url.push_str(&format!("#local/{id}"));
+        }
+        eprintln!("rdsh web: {url}");
+        if !args.no_open {
+            rdsh::util::open_browser(&url);
+        }
+        webview::serve(listener, settings, connector, token).await?;
+        Ok(0)
+    })
+}
+
+fn resolve_cwd(cwd: Option<&Path>) -> Result<PathBuf> {
+    match cwd {
+        Some(d) => d.canonicalize().with_context(|| format!("--cwd {}", d.display())),
+        None => std::env::current_dir().context("reading current directory"),
+    }
+}
+
+fn load_config(cwd: &Path, model: Option<&str>) -> Result<Config> {
+    let mut cfg = Config::load(cwd)?;
+    if let Some(m) = model {
+        cfg.model = m.to_owned();
+    }
+    Ok(cfg)
+}
+
+async fn hub_status(socket: &Path) -> Result<i32> {
+    let Ok((tx, mut rx)) = net::connect_socket(socket).await else {
+        println!("hub: stopped");
+        println!("socket: {}", socket.display());
+        return Ok(0);
+    };
+    tx.send(Request::List).context("sending List to hub")?;
+    let mut version: Option<String> = None;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let notice = tokio::time::timeout_at(deadline, rx.recv())
+            .await
+            .context("timed out waiting for hub status")?
+            .context("hub closed connection before replying")?;
+        match notice {
+            Notice::Hello { version: v } => version = Some(v),
+            Notice::Sessions { recorded, open, running } => {
+                let ver = version.as_deref().unwrap_or("unknown");
+                println!("hub: running (version {ver})");
+                println!("socket: {}", socket.display());
+                println!("open sessions: {}", format_session_ids(&open));
+                println!("running sessions: {}", format_session_ids(&running));
+                println!("recorded sessions: {}", recorded.len());
+                return Ok(0);
+            }
+            Notice::Error { message, .. } => bail!("hub error: {message}"),
+            _ => {}
+        }
+    }
+}
+
+fn format_session_ids(ids: &[String]) -> String {
+    if ids.is_empty() {
+        "0".into()
+    } else {
+        format!("{} ({})", ids.len(), ids.join(", "))
+    }
+}
+
+async fn hub_restart(socket: &Path, action: &str) -> Result<i32> {
+    let Ok((tx, mut rx)) = net::connect_socket(socket).await else {
+        eprintln!("hub is not running ({})", socket.display());
+        return Ok(0);
+    };
+    tx.send(Request::Restart).context("sending Restart to hub")?;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let notice = tokio::time::timeout_at(deadline, rx.recv())
+            .await
+            .context("timed out waiting for hub acknowledgement")?;
+        match notice {
+            Some(Notice::Restarting) => {
+                println!("hub is draining and {action} ({})", socket.display());
+                return Ok(0);
+            }
+            Some(Notice::Error { message, .. }) => bail!("hub error: {message}"),
+            Some(_) => {}
+            None => {
+                println!("hub closed connection ({})", socket.display());
+                return Ok(0);
+            }
         }
     }
 }
 
 /// Remote hosts from the config plus `--host` flags (config names or `DEST[:DIR]`).
-fn remote_hosts(cfg: &Config, args: &Args) -> Result<Vec<HostConfig>> {
+fn remote_hosts(cfg: &Config, host_flags: &[String]) -> Result<Vec<HostConfig>> {
     let mut remotes = cfg.hosts.clone();
-    for spec in &args.hosts {
+    for spec in host_flags {
         let h = match cfg.hosts.iter().find(|h| h.name == *spec) {
             Some(known) => known.clone(),
             None => HostConfig::parse(spec)?,
@@ -312,7 +384,21 @@ fn runtime() -> Result<tokio::runtime::Runtime> {
         .context("starting async runtime")
 }
 
-fn print_trace(path: &std::path::Path) -> Result<()> {
+fn print_trace_json(path: &Path) -> Result<()> {
+    let loaded = trace::load(path)?;
+    let out = serde_json::json!({
+        "session_id": loaded.session_id,
+        "model": loaded.model,
+        "turn_model": loaded.turn_model,
+        "cwd": loaded.cwd,
+        "parent": loaded.parent,
+        "records": loaded.records,
+    });
+    println!("{}", serde_json::to_string_pretty(&out)?);
+    Ok(())
+}
+
+fn print_trace(path: &Path) -> Result<()> {
     let loaded = trace::load(path)?;
     println!("session {}  model {}  cwd {}", loaded.session_id, loaded.model, loaded.cwd);
     if let Some(p) = &loaded.parent {

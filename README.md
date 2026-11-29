@@ -8,25 +8,29 @@ chat text, and send all queued comments, quoted, with your next message.
 ## Run
 
 ```sh
-direnv allow                     # loads flake.nix (cargo, rustc, clippy) and ./.env
+direnv allow                                       # loads flake.nix (cargo, rustc, clippy) and ./.env
 cargo build --release
-./target/release/rdsh login      # ChatGPT subscription, OpenAI or DeepSeek API key (see below)
-./target/release/rdsh            # opens the browser UI; new sessions start in the current directory
-./target/release/rdsh -C ~/some/project --no-open   # just print the URL
+./target/release/rdsh auth login                   # ChatGPT subscription, OpenAI or DeepSeek API key (see below)
+./target/release/rdsh auth status                  # inspect active logins, env overrides, and default model
+./target/release/rdsh                              # opens the browser UI (`rdsh ui`); new sessions start in cwd
+./target/release/rdsh -C ~/some/project --no-open  # just print the URL
 ./target/release/rdsh run "fix the failing test"   # one headless turn
-./target/release/rdsh sessions   # list sessions; rdsh --resume last opens one
-./target/release/rdsh trace last # readable trace (subagent traces are <id>-subN)
+./target/release/rdsh session list                 # list sessions (`--all`, `-C DIR`); `rdsh -r last` opens one
+./target/release/rdsh session trace last           # readable trace (`--json` for JSON; subagents are <id>-subN)
+./target/release/rdsh session prune                # remove empty session traces
+./target/release/rdsh hub status                   # check background hub status (`hub restart|stop|serve|connect`)
+./target/release/rdsh config show                  # inspect effective merged config (secrets redacted; `config path` for paths)
 ```
 
-Without direnv, use `nix develop`. Options: `-m/--model` (env `RDSH_MODEL`), `-C/--cwd`, `-r/--resume`. rdsh also reads `.env` in its working directory.
+Without direnv, use `nix develop`. Options: `-m/--model` (env `RDSH_MODEL`), `-C/--cwd`, `-r/--resume`. rdsh also reads `.env` in its working directory. Legacy top-level commands (`login`, `logout`, `sessions`, `trace`, `serve`, `connect`, `web`) remain supported as hidden aliases for existing scripts and SSH configs.
 
-**Providers and login.** `rdsh login` asks which provider to use; `rdsh login <provider>` skips the question:
+**Providers and login.** `rdsh auth login` asks which provider to use; `rdsh auth login <provider>` skips the question:
 
 - `chatgpt`: your ChatGPT subscription, through the same sign-in the Codex CLI uses. A browser opens and the redirect comes back to `localhost:1455`. If the browser runs on another machine, or the Codex CLI holds the port, paste the final redirect URL at the prompt. `--device` shows a code to enter at auth.openai.com instead, which suits SSH sessions. Requests go to `chatgpt.com/backend-api/codex` and the token refreshes on its own.
 - `openai`: an OpenAI API key, used with the Responses API (`OPENAI_BASE_URL`, default `https://api.openai.com/v1`).
 - `deepseek`: a DeepSeek API key (`DEEPSEEK_BASE_URL` points at any OpenAI-compatible endpoint).
 
-Credentials live in `~/.config/rdsh/credentials.json` (0600). There is one DeepSeek key and one OpenAI login; a new ChatGPT or OpenAI login replaces the previous one. `DEEPSEEK_API_KEY` and `OPENAI_API_KEY` (environment or `.env`) override them. `rdsh logout [provider]` removes one login, or all of them. A hub that is already running picks up a new OpenAI login on its next request.
+Credentials live in `~/.config/rdsh/credentials.json` (0600). There is one DeepSeek key and one OpenAI login; a new ChatGPT or OpenAI login replaces the previous one. `DEEPSEEK_API_KEY` and `OPENAI_API_KEY` (environment or `.env`) override them. `rdsh auth status` shows active logins and env overrides without exposing secret keys, and `rdsh auth logout [provider]` (or `--all`) removes one login or all of them. A hub that is already running picks up a new OpenAI login on its next request.
 
 **Default model.** New sessions use `model` from the config (or `RDSH_MODEL`, or `-m`). Without one, they use the model of your last login (`gpt-6.2-sol` for ChatGPT and OpenAI, `deepseek-flash` for DeepSeek), as long as that provider is still logged in. `:model` offers the models of every provider you are logged into. `gpt-…`, `o3`-style and `codex-…` ids go to OpenAI, plus any listed in `openai_models`; everything else goes to the DeepSeek endpoint. Thinking effort maps to OpenAI's levels: off is `none` where the model allows it and `low` otherwise, and max is `max` on gpt-5.6 and gpt-6, `xhigh` on older models.
 
@@ -103,18 +107,18 @@ Messages sent during a turn wait in order, listed above the prompt (up to four, 
 
 ## Sessions, the hub, and other machines
 
-Sessions run in a background **hub**, not in the page. `rdsh` starts the hub on first use (`rdsh serve`, listening on `$XDG_RUNTIME_DIR/rdsh/hub.sock`, a directory only you can read) and attaches to it. Closing the tab leaves running sessions running; the next visit attaches again, and several tabs can watch the same session. The hub exits after `serve_idle_secs` (default 1800) with no clients and no running turns.
+Sessions run in a background **hub**, not in the page. `rdsh` starts the hub on first use (`rdsh hub serve`, listening on `$XDG_RUNTIME_DIR/rdsh/hub.sock`, a directory only you can read) and attaches to it. Use `rdsh hub status`, `rdsh hub restart`, or `rdsh hub stop` to inspect or control it from the terminal. Closing the tab leaves running sessions running; the next visit attaches again, and several tabs can watch the same session. The hub exits after `serve_idle_secs` (default 1800) with no clients and no running turns.
 
-A new session joins the rail only when you send its first message. Sessions you never type into stay out of the rail, and their empty traces are deleted when the hub shuts down.
+A new session joins the rail only when you send its first message. Sessions you never type into stay out of the rail, and their empty traces are deleted when the hub shuts down (or on demand with `rdsh session prune`).
 
-Other machines are reached over SSH. The remote machine needs rdsh installed and logged in (`rdsh login` there; its own key is used):
+Other machines are reached over SSH. The remote machine needs rdsh installed and logged in (`rdsh auth login` there; its own key is used):
 
 ```sh
 rdsh --host me@build-box                    # attach to build-box's hub too
 rdsh --host me@build-box:/srv/app           # new sessions there start in /srv/app; the rail lists only those
 ```
 
-`--host` runs `ssh -T me@build-box rdsh connect`, which relays the hub protocol (newline-delimited JSON) over the SSH connection; SSH does all authentication and encryption, and no hub ever listens on the network. Hosts can also be configured once:
+`--host` runs `ssh -T me@build-box rdsh connect` (alias for `rdsh hub connect`), which relays the hub protocol (newline-delimited JSON) over the SSH connection; SSH does all authentication and encryption, and no hub ever listens on the network. Hosts can also be configured once:
 
 ```json
 { "hosts": [ { "name": "build", "ssh": "me@build-box", "dir": "/srv/app" } ],
@@ -127,7 +131,7 @@ With several hosts the rail groups sessions under a heading per host (`◆ build
 
 ## The web server
 
-`rdsh` (or `rdsh web`) serves the page on 127.0.0.1:7357 (another free port when taken) and opens it; `--no-open` only prints the URL, `--port N` picks the port, and `--host` attaches remote machines as above. For each open page it connects to the local hub and to every configured host (over SSH), and relays them over one WebSocket. Hubs still never listen on the network. The browser keeps `Ctrl-w`, so window commands use `Ctrl-Space`. The URL names the session on screen, so a reload or bookmark comes back to it, and `rdsh -r ID` opens that session.
+`rdsh` (or `rdsh ui`) serves the page on 127.0.0.1:7357 (another free port when taken) and opens it; `--no-open` only prints the URL, `--port N` picks the port, and `--host` attaches remote machines as above. For each open page it connects to the local hub and to every configured host (over SSH), and relays them over one WebSocket. Hubs still never listen on the network. The browser keeps `Ctrl-w`, so window commands use `Ctrl-Space`. The URL names the session on screen, so a reload or bookmark comes back to it, and `rdsh -r ID` opens that session.
 
 Access: the server binds `127.0.0.1` only. The URL it prints carries a token from `$XDG_RUNTIME_DIR/rdsh/web.token` (made once, so tabs survive restarts); the first visit swaps it for an HttpOnly, SameSite=Strict cookie. Requests must name `127.0.0.1` or `localhost` as their host, and the WebSocket must come from the page's own origin with the cookie, so other sites open in the same browser can't drive your agents. To use it from another machine, forward the port: `ssh -L 7357:127.0.0.1:7357 box` and open the printed URL locally.
 

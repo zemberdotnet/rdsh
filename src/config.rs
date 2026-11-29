@@ -10,7 +10,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::{auth::OpenAiAuth, decision::KeySource, llm::Effort};
 
@@ -94,7 +94,7 @@ pub struct Config {
 }
 
 /// A remote machine in the session rail.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HostConfig {
     /// Label in the rail.
@@ -267,6 +267,65 @@ impl Config {
             .clone()
             .unwrap_or_else(|| data_home().join("rdsh").join("sessions"))
     }
+
+    /// Formats the effective configuration as readable JSON with all secret keys redacted.
+    pub fn format_redacted(&self) -> String {
+        let deepseek_auth = self.api_key.as_ref().map(|_| {
+            if self.api_key_from_env { "[redacted (env)]" } else { "[redacted (stored)]" }
+        });
+        let openai_auth = match &self.openai {
+            None => serde_json::Value::Null,
+            Some(OpenAiAuth::ApiKey { .. }) => serde_json::json!(if self.openai_from_env {
+                "[redacted (env)]"
+            } else {
+                "[redacted (stored)]"
+            }),
+            Some(OpenAiAuth::Chatgpt(tok)) => serde_json::json!({
+                "type": "chatgpt",
+                "account_id": tok.account_id,
+                "access": "[redacted]",
+                "refresh": "[redacted]",
+            }),
+        };
+        let decision_auth = self.decision_api_key.as_ref().map(|_| match self.decision_key_source {
+            Some(KeySource::TypeSafe) => "[redacted (TYPESAFE_API_KEY)]",
+            Some(KeySource::OpenRouter) => "[redacted (OPENROUTER_API_KEY)]",
+            None => "[redacted]",
+        });
+        let kagi_auth = self.kagi_api_key.as_ref().map(|_| "[redacted (KAGI_API_KEY)]");
+
+        let view = serde_json::json!({
+            "model": self.model,
+            "models": self.models,
+            "effort": self.effort,
+            "base_url": self.base_url,
+            "openai_base_url": self.openai_base_url,
+            "chatgpt_base_url": self.chatgpt_base_url,
+            "openai_models": self.openai_models,
+            "max_steps": self.max_steps,
+            "subagent_max_steps": self.subagent_max_steps,
+            "max_tool_output_chars": self.max_tool_output_chars,
+            "bash_timeout_secs": self.bash_timeout_secs,
+            "max_retries": self.max_retries,
+            "stream_idle_timeout_secs": self.stream_idle_timeout_secs,
+            "sessions_dir": self.sessions_dir(),
+            "length_routing": self.length_routing,
+            "session_titles": self.session_titles,
+            "hosts": self.hosts,
+            "ssh_program": self.ssh_program,
+            "remote_command": self.remote_command,
+            "serve_idle_secs": self.serve_idle_secs,
+            "decision_url": self.decision_url,
+            "decision_model": self.decision_model,
+            "decision_timeout_ms": self.decision_timeout_ms,
+            "kagi_base_url": self.kagi_base_url,
+            "api_key": deepseek_auth,
+            "openai": openai_auth,
+            "decision_api_key": decision_auth,
+            "kagi_api_key": kagi_auth,
+        });
+        serde_json::to_string_pretty(&view).expect("serializing redacted config view")
+    }
 }
 
 fn home() -> PathBuf {
@@ -281,8 +340,13 @@ pub fn config_dir() -> PathBuf {
         .join("rdsh")
 }
 
+/// `$XDG_CONFIG_HOME/rdsh/config.json`.
+pub fn config_file_path() -> PathBuf {
+    config_dir().join("config.json")
+}
+
 fn config_path() -> Option<PathBuf> {
-    Some(config_dir().join("config.json"))
+    Some(config_file_path())
 }
 
 fn data_home() -> PathBuf {
@@ -373,5 +437,56 @@ mod tests {
         let cfg = Config { max_tool_output_chars: 10, ..Config::default() };
         assert!(cfg.validate().is_err());
         assert!(Config::default().validate().is_ok());
+    }
+
+    #[test]
+    fn format_redacted_outputs_valid_json_without_leaking_secrets() {
+        let ds_key = "sk-deepseek-RAW-SECRET-1111";
+        let oa_key = "sk-openai-RAW-SECRET-2222";
+        let access_tok = "eyJ.access-RAW-SECRET-3333";
+        let refresh_tok = "rt-refresh-RAW-SECRET-4444";
+        let kagi_key = "kagi-RAW-SECRET-5555";
+        let dec_key = "ts-decision-RAW-SECRET-6666";
+
+        let cfg = Config {
+            model: "gpt-6.2-sol".into(),
+            models: vec!["gpt-6.2-sol".into(), "deepseek-flash".into()],
+            api_key: Some(ds_key.into()),
+            api_key_from_env: true,
+            openai: Some(OpenAiAuth::Chatgpt(crate::chatgpt::Token {
+                access: access_tok.into(),
+                refresh: refresh_tok.into(),
+                expires_ms: 9_999_999_999_999,
+                account_id: "acct_xyz".into(),
+            })),
+            kagi_api_key: Some(kagi_key.into()),
+            decision_api_key: Some(dec_key.into()),
+            decision_key_source: Some(KeySource::TypeSafe),
+            ..Config::default()
+        };
+        let out = cfg.format_redacted();
+        let parsed: serde_json::Value = serde_json::from_str(&out).expect("valid JSON");
+        assert_eq!(parsed["model"], "gpt-6.2-sol");
+        assert_eq!(parsed["api_key"], "[redacted (env)]");
+        assert_eq!(parsed["openai"]["type"], "chatgpt");
+        assert_eq!(parsed["openai"]["account_id"], "acct_xyz");
+        assert_eq!(parsed["openai"]["access"], "[redacted]");
+        assert_eq!(parsed["openai"]["refresh"], "[redacted]");
+        assert_eq!(parsed["kagi_api_key"], "[redacted (KAGI_API_KEY)]");
+        assert_eq!(parsed["decision_api_key"], "[redacted (TYPESAFE_API_KEY)]");
+        for secret in [ds_key, oa_key, access_tok, refresh_tok, kagi_key, dec_key] {
+            assert!(!out.contains(secret), "secret {secret} leaked in redacted config:\n{out}");
+        }
+
+        // Also check OpenAI API key redaction.
+        let cfg_oa = Config {
+            openai: Some(OpenAiAuth::ApiKey { key: oa_key.into() }),
+            openai_from_env: false,
+            ..Config::default()
+        };
+        let out_oa = cfg_oa.format_redacted();
+        let parsed_oa: serde_json::Value = serde_json::from_str(&out_oa).expect("valid JSON");
+        assert_eq!(parsed_oa["openai"], "[redacted (stored)]");
+        assert!(!out_oa.contains(oa_key));
     }
 }

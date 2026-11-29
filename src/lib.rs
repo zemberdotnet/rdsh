@@ -3,6 +3,7 @@
 pub mod agent;
 pub mod auth;
 pub mod chatgpt;
+pub mod cli;
 pub mod config;
 pub mod decision;
 pub mod deepseek;

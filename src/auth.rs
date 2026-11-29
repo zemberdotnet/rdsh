@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     chatgpt,
     config::{Config, config_dir},
+    decision::KeySource,
     providers::ProviderKind,
 };
 
@@ -187,10 +188,10 @@ async fn read_key(env: &str, url: &str, label: &str, base_url: &str) -> Result<S
     Ok(key)
 }
 
-/// Asks which provider to log into when `rdsh login` names none.
+/// Asks which provider to log into when `rdsh auth login` names none.
 fn choose() -> Result<(&'static str, bool)> {
     if !std::io::stdin().is_terminal() {
-        bail!("name a provider: rdsh login deepseek | chatgpt [--device] | openai");
+        bail!("name a provider: rdsh auth login deepseek | chatgpt [--device] | openai");
     }
     eprintln!("Log in to:");
     eprintln!("  1) ChatGPT subscription (opens a browser)");
@@ -245,14 +246,99 @@ pub async fn login(cfg: &Config, provider: Option<&str>, device: bool) -> Result
     Ok(0)
 }
 
+/// Formats a human-readable summary of DeepSeek and OpenAI/ChatGPT login state,
+/// environment overrides, ChatGPT account/token expiry, and effective default model.
+///
+/// Raw API keys and OAuth tokens are never included in the output.
+pub fn format_status(cfg: &Config) -> Result<String> {
+    let creds = load()?;
+    Ok(format_status_with_creds(cfg, &creds, crate::util::now_ms()))
+}
+
+fn format_token_expiry(expires_ms: u64, now_ms: u64) -> String {
+    if expires_ms <= now_ms {
+        return "expired (will refresh on next request)".into();
+    }
+    let remaining_secs = (expires_ms - now_ms) / 1000;
+    if remaining_secs < 60 {
+        return "expiring soon (<1m)".into();
+    }
+    let hours = remaining_secs / 3600;
+    let mins = (remaining_secs % 3600) / 60;
+    if hours > 0 {
+        format!("valid (expires in {hours}h {mins}m)")
+    } else {
+        format!("valid (expires in {mins}m)")
+    }
+}
+
+fn format_status_with_creds(cfg: &Config, creds: &Credentials, now_ms: u64) -> String {
+    let mut lines = Vec::new();
+    lines.push(format!("default model: {}", cfg.model));
+
+    let deepseek_line = match (&cfg.api_key, cfg.api_key_from_env) {
+        (Some(_), true) => {
+            if creds.deepseek_api_key.is_some() {
+                "deepseek:      configured via DEEPSEEK_API_KEY (overrides stored API key)"
+            } else {
+                "deepseek:      configured via DEEPSEEK_API_KEY"
+            }
+        }
+        (Some(_), false) => "deepseek:      logged in (stored API key)",
+        (None, _) => "deepseek:      not logged in",
+    };
+    lines.push(deepseek_line.to_owned());
+
+    let openai_line = match (&cfg.openai, cfg.openai_from_env) {
+        (Some(OpenAiAuth::ApiKey { .. }), true) => match &creds.openai {
+            Some(OpenAiAuth::Chatgpt(tok)) => format!(
+                "openai:        configured via OPENAI_API_KEY (overrides stored ChatGPT subscription, account {})",
+                tok.account_id
+            ),
+            Some(OpenAiAuth::ApiKey { .. }) => {
+                "openai:        configured via OPENAI_API_KEY (overrides stored API key)".into()
+            }
+            None => "openai:        configured via OPENAI_API_KEY".into(),
+        },
+        (Some(OpenAiAuth::ApiKey { .. }), false) => "openai:        logged in (stored API key)".into(),
+        (Some(OpenAiAuth::Chatgpt(tok)), _) => format!(
+            "openai:        ChatGPT subscription (account: {}, token: {})",
+            tok.account_id,
+            format_token_expiry(tok.expires_ms, now_ms)
+        ),
+        (None, _) => "openai:        not logged in".into(),
+    };
+    lines.push(openai_line);
+
+    if cfg.kagi_api_key.is_some() {
+        lines.push("kagi:          configured via KAGI_API_KEY".into());
+    }
+    if cfg.decision_api_key.is_some() {
+        let source = match cfg.decision_key_source {
+            Some(KeySource::TypeSafe) => "TYPESAFE_API_KEY",
+            Some(KeySource::OpenRouter) => "OPENROUTER_API_KEY",
+            None => "configured",
+        };
+        lines.push(format!("decisions:     configured via {source}"));
+    }
+
+    lines.push(format!("credentials:   {}", credentials_path().display()));
+    lines.join("\n")
+}
+
 #[cfg(test)]
 mod tests {
+    use std::sync::Mutex;
+
     use super::*;
+
+    static CONFIG_ENV_LOCK: Mutex<()> = Mutex::new(());
 
     #[test]
     fn save_load_logout_roundtrip() {
+        let _guard = CONFIG_ENV_LOCK.lock().unwrap();
         let dir = tempfile::tempdir().unwrap();
-        // SAFETY: test-only env mutation; no other test reads XDG_CONFIG_HOME concurrently.
+        // SAFETY: guarded by CONFIG_ENV_LOCK so no other auth test mutates XDG_CONFIG_HOME concurrently.
         unsafe { std::env::set_var("XDG_CONFIG_HOME", dir.path()) };
         assert_eq!(load().unwrap(), Credentials::default());
         // The original single-key file still loads.
@@ -279,6 +365,96 @@ mod tests {
         assert_eq!((c.openai, c.default_model, c.deepseek_api_key.is_some()), (None, None, true));
         assert!(logout(None).unwrap());
         assert!(!logout(None).unwrap());
+        unsafe { std::env::remove_var("XDG_CONFIG_HOME") };
+    }
+
+    #[test]
+    fn format_status_reports_state_and_never_leaks_secrets() {
+        let _guard = CONFIG_ENV_LOCK.lock().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        unsafe { std::env::set_var("XDG_CONFIG_HOME", dir.path()) };
+
+        let ds_secret = "sk-deepseek-SUPER-SECRET-9999";
+        let oa_secret = "sk-openai-SUPER-SECRET-8888";
+        let access_secret = "eyJ.chatgpt-access-SECRET-7777";
+        let refresh_secret = "rt-chatgpt-refresh-SECRET-6666";
+        let kagi_secret = "kagi-SECRET-5555";
+        let decision_secret = "or-SECRET-4444";
+
+        // ChatGPT subscription (valid) + DeepSeek env override over stored key.
+        let now = 1_000_000_000_000;
+        let tok = chatgpt::Token {
+            access: access_secret.into(),
+            refresh: refresh_secret.into(),
+            expires_ms: now + 90 * 60 * 1000, // 1h 30m
+            account_id: "acct_abc123".into(),
+        };
+        let creds = Credentials {
+            deepseek_api_key: Some(ds_secret.into()),
+            openai: Some(OpenAiAuth::Chatgpt(tok.clone())),
+            default_model: Some("gpt-6.2-sol".into()),
+        };
+        let cfg = Config {
+            model: "gpt-6.2-sol".into(),
+            api_key: Some(ds_secret.into()),
+            api_key_from_env: true,
+            openai: Some(OpenAiAuth::Chatgpt(tok)),
+            openai_from_env: false,
+            kagi_api_key: Some(kagi_secret.into()),
+            decision_api_key: Some(decision_secret.into()),
+            decision_key_source: Some(KeySource::OpenRouter),
+            ..Config::default()
+        };
+
+        let out = format_status_with_creds(&cfg, &creds, now);
+        assert!(out.contains("default model: gpt-6.2-sol"), "{out}");
+        assert!(out.contains("DEEPSEEK_API_KEY (overrides stored API key)"), "{out}");
+        assert!(out.contains("ChatGPT subscription (account: acct_abc123, token: valid (expires in 1h 30m))"), "{out}");
+        assert!(out.contains("KAGI_API_KEY"), "{out}");
+        assert!(out.contains("OPENROUTER_API_KEY"), "{out}");
+        for secret in [ds_secret, oa_secret, access_secret, refresh_secret, kagi_secret, decision_secret] {
+            assert!(!out.contains(secret), "secret {secret} leaked in status output:\n{out}");
+        }
+
+        // Expired ChatGPT token + OPENAI_API_KEY override.
+        let expired_tok = chatgpt::Token {
+            access: access_secret.into(),
+            refresh: refresh_secret.into(),
+            expires_ms: now - 1000,
+            account_id: "acct_expired".into(),
+        };
+        let expired_cfg = Config {
+            model: "deepseek-flash".into(),
+            openai: Some(OpenAiAuth::Chatgpt(expired_tok.clone())),
+            ..Config::default()
+        };
+        let expired_out = format_status_with_creds(&expired_cfg, &Credentials::default(), now);
+        assert!(expired_out.contains("expired (will refresh on next request)"), "{expired_out}");
+        assert!(!expired_out.contains(access_secret));
+        assert!(!expired_out.contains(refresh_secret));
+
+        // Save real credentials to disk and verify public `format_status(&cfg)` end-to-end.
+        save(&Credentials {
+            deepseek_api_key: Some(ds_secret.into()),
+            openai: Some(OpenAiAuth::Chatgpt(expired_tok)),
+            default_model: Some("gpt-6.2-sol".into()),
+        })
+        .unwrap();
+        let env_override_cfg = Config {
+            model: "gpt-6.2-sol".into(),
+            api_key: Some(ds_secret.into()),
+            api_key_from_env: false,
+            openai: Some(OpenAiAuth::ApiKey { key: oa_secret.into() }),
+            openai_from_env: true,
+            ..Config::default()
+        };
+        let public_out = format_status(&env_override_cfg).unwrap();
+        assert!(public_out.contains("logged in (stored API key)"), "{public_out}");
+        assert!(public_out.contains("OPENAI_API_KEY (overrides stored ChatGPT subscription, account acct_expired)"), "{public_out}");
+        for secret in [ds_secret, oa_secret, access_secret, refresh_secret] {
+            assert!(!public_out.contains(secret), "secret {secret} leaked:\n{public_out}");
+        }
+
         unsafe { std::env::remove_var("XDG_CONFIG_HOME") };
     }
 }
