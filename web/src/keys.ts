@@ -2,7 +2,8 @@
 // mode. The browser keeps Ctrl-w (close tab), so window commands use Ctrl-Space as the prefix;
 // Ctrl-w still works where the browser lets the page have it (an app window).
 
-import type { App } from "./app.ts";
+import type { App, CommentQueuePane, ListPane } from "./app.ts";
+import type { FileView } from "./fileview.ts";
 import { linkAt, parseFileHref, type Row } from "./layout.ts";
 import { entryJump, find, wordBack, wordEnd, wordForward } from "./motion.ts";
 import type { View } from "./view.ts";
@@ -28,19 +29,24 @@ export class Keys {
     this.input = input;
   }
 
+  private visibleRows(): number {
+    return this.view ? this.view.visibleRows() : this.app.visibleRows;
+  }
+
   /** Handles a key; `true` when it was used (the caller then prevents the default). */
   handle(e: Key): boolean {
     const a = this.app;
     const key = keyName(e);
     if (["Shift", "Control", "Alt", "Meta", "CapsLock", "Dead"].includes(key) || e.metaKey) return false;
     if (key === "C-c" && a.cancel()) return true;
-    if (key === "Enter" && e.ctrlKey && !this.view.form.open) {
+    if (key === "Enter" && e.ctrlKey && !this.view?.form.open) {
       a.sendNow();
       return true;
     }
     if (key === "S-Tab") {
       // An open file switches its diff base instead.
-      if (a.file && ["normal", "visual", "vline"].includes(a.mode)) a.toggleFileBase();
+      const m = a.modeState.kind;
+      if (a.file && (m === "normal" || m === "visual" || m === "vline")) a.toggleFileBase();
       else a.cycleEffort();
       return true;
     }
@@ -56,13 +62,14 @@ export class Keys {
       else if (/^(l|C-l|w|C-w|C-Space|ArrowRight)$/.test(key)) a.focusRail(false);
       return true;
     }
-    if ((key === "C-Space" || key === "C-w") && !["insert", "command", "search"].includes(a.mode)) {
-      if (a.mode === "diagram") this.leaveDiagram();
+    const mode = a.modeState;
+    if ((key === "C-Space" || key === "C-w") && mode.kind !== "insert" && mode.kind !== "command" && mode.kind !== "search") {
+      if (mode.kind === "diagram") this.leaveDiagram();
       a.pending = "W";
       return true;
     }
 
-    switch (a.mode) {
+    switch (mode.kind) {
       case "insert":
       case "form":
       case "comment":
@@ -72,7 +79,7 @@ export class Keys {
         return this.minibuf(key);
       case "diagram":
         if (key === "Escape" || key === "q") this.leaveDiagram();
-        else if (a.diagram) this.view.frames.send(a.diagram.key, { type: "act", key });
+        else this.view.frames.send(mode.diagram.key, { type: "act", key });
         return true;
     }
     if (a.railFocus) return this.rail(key);
@@ -81,22 +88,26 @@ export class Keys {
 
   private minibuf(key: string): boolean {
     const a = this.app;
-    if (key === "Escape") a.mode = "normal";
+    const m = a.modeState;
+    if (m.kind !== "command" && m.kind !== "search") return false;
+    if (key === "Escape") a.enterNormal();
     else if (key === "Enter") {
-      const text = a.minibuf;
-      const search = a.mode === "search";
-      a.mode = "normal";
-      if (!search) a.runCommand(text);
+      const text = m.text;
+      const isSearch = m.kind === "search";
+      const fwd = isSearch ? m.forward : true;
+      a.enterNormal();
+      if (!isSearch) a.runCommand(text);
       else if (text) {
         a.lastSearch = text;
-        this.search(a.searchFwd);
+        a.searchDir = fwd;
+        this.search(fwd);
       }
     } else if (key === "Backspace") {
-      if (!a.minibuf) a.mode = "normal";
-      a.minibuf = a.minibuf.slice(0, -1);
-    } else if (key === "C-u") a.minibuf = "";
-    else if (key === "C-w") a.minibuf = a.minibuf.replace(/\S*\s*$/, "");
-    else if ([...key].length === 1) a.minibuf += key;
+      if (!m.text) a.enterNormal();
+      else a.setMinibuf(m.text.slice(0, -1));
+    } else if (key === "C-u") a.setMinibuf("");
+    else if (key === "C-w") a.setMinibuf(m.text.replace(/\S*\s*$/, ""));
+    else if ([...key].length === 1) a.setMinibuf(m.text + key);
     return true;
   }
 
@@ -123,7 +134,7 @@ export class Keys {
     const n = count ?? 1;
     const i = a.railIndex();
     const last = a.railRows.length - 1;
-    const half = Math.max(1, Math.floor(this.view.visibleRows() / 2));
+    const half = Math.max(1, Math.floor(this.visibleRows() / 2));
     switch (key) {
       case "j": case "ArrowDown": a.selectRail(Math.min(last, i + n)); break;
       case "k": case "ArrowUp": a.selectRail(Math.max(0, i - n)); break;
@@ -135,13 +146,13 @@ export class Keys {
       case "Enter": a.openSelected(); break;
       case "y": {
         const r = a.railRows[i];
-        if (r && !r.header) this.copy(r.id, r.id);
+        if (r && !r.header) a.copyText(r.id, r.id);
         break;
       }
       case "r": a.request(a.railRows[i]?.host ?? 0, { type: "list" }); a.setFlash("sessions reloaded"); break;
       case "S": a.railOpen = false; a.focusRail(false); break;
       case "i": case "a": a.focusRail(false); this.startInsert(); break;
-      case ":": a.mode = "command"; a.minibuf = ""; break;
+      case ":": a.enterCommand(); break;
       case "Escape": case "Tab": case "l": case "q": case "ArrowRight": a.focusRail(false); break;
       default: return false;
     }
@@ -150,8 +161,10 @@ export class Keys {
 
   private buffer(key: string): boolean {
     const a = this.app;
-    if (a.queueView) return this.queueKey(key);
-    if (a.listView && !a.file) return this.listKey(key);
+    const pane = a.panes.top();
+    if (pane?.kind === "queue") return this.queueKey(pane, key);
+    if (pane?.kind === "list") return this.listKey(pane, key);
+    const activeFile = pane?.kind === "file" ? pane.view : null;
     const c = a.cursor();
     const rows = a.rows;
     if (a.pending) {
@@ -164,25 +177,26 @@ export class Keys {
       else if (p === "g" && key === "f") this.openLink(rows[c.row], c.col, true);
       else if (p === "z" && key === "a") this.fold();
       else if (p === "z" && /^[ztb]$/.test(key)) {
-        const vis = this.view.visibleRows();
+        const vis = this.visibleRows();
         c.top = key === "z" ? c.row - Math.floor(vis / 2) : key === "t" ? c.row : c.row - vis + 1;
         c.follow = false;
-      } else if (p === "y" && key === "y") this.copy(rows[c.row]?.text ?? "", "1 line");
+      } else if (p === "y" && key === "y") a.copyText(rows[c.row]?.text ?? "", "1 line");
       return true;
     }
     if (isCount(a, key)) {
       a.count = Math.min(100000, (a.count ?? 0) * 10 + Number(key));
       return true;
     }
-    const visual = a.mode === "visual" || a.mode === "vline";
+    const mode = a.modeState;
+    const visual = mode.kind === "visual" || mode.kind === "vline";
     if (visual) {
-      if (key === "Escape" || (key === "v" && a.mode === "visual") || (key === "V" && a.mode === "vline")) {
-        a.mode = "normal";
+      if (key === "Escape" || (key === "v" && mode.kind === "visual") || (key === "V" && mode.kind === "vline")) {
+        a.enterNormal();
         a.count = null;
         return true;
       }
       if (key === "v" || key === "V") {
-        a.mode = key === "v" ? "visual" : "vline";
+        a.switchVisual(key === "V");
         return true;
       }
       if (key === "y") return this.yankSelection();
@@ -195,10 +209,10 @@ export class Keys {
     const count = a.count;
     a.count = null;
     if (this.motion(key, count)) return true;
-    if (a.file && this.fileKey(key)) return true;
+    if (activeFile && this.fileKey(activeFile, key)) return true;
     switch (key) {
       case "i": case "a": case "A": case "I": case "o":
-        if (key !== "o" && this.view.form.open && !a.previewing()) {
+        if (key !== "o" && this.view?.form.open && !a.previewing()) {
           this.view.form.focus();
           break;
         }
@@ -212,11 +226,11 @@ export class Keys {
         }
         this.startInsert();
         break;
-      case ":": a.mode = "command"; a.minibuf = ""; break;
-      case "/": case "?": a.mode = "search"; a.searchFwd = key === "/"; a.minibuf = ""; break;
-      case "n": this.search(a.searchFwd); break;
-      case "N": this.search(!a.searchFwd); break;
-      case "v": case "V": a.mode = key === "v" ? "visual" : "vline"; a.vAnchor = { row: c.row, col: c.col }; break;
+      case ":": a.enterCommand(); break;
+      case "/": case "?": a.enterSearch(key === "/"); break;
+      case "n": this.search(a.searchDir); break;
+      case "N": this.search(!a.searchDir); break;
+      case "v": case "V": a.enterVisual(key === "V", { row: c.row, col: c.col }); break;
       case "Tab": if (!this.fold()) a.setFlash("nothing to fold here"); break;
       case "Enter": {
         const r = rows[c.row];
@@ -224,7 +238,7 @@ export class Keys {
         const task = r?.e.tool?.name === "task" ? r.e.tool.session : undefined;
         if (href) a.openHref(href);
         else if (task) a.openSubagent(task);
-        else if (a.file) a.beginComment();
+        else if (activeFile) a.beginComment();
         else if (r?.dia) this.enterDiagram(r.dia.key, true);
         else if (rows[c.row + 1]?.dia && rows[c.row + 1].diaRow === 0) this.enterDiagram(rows[c.row + 1].dia!.key, true);
         else if (!this.fold()) return false;
@@ -255,26 +269,26 @@ export class Keys {
     const a = this.app;
     const c = a.cursor();
     const n = count ?? 1;
-    const vis = this.view.visibleRows();
-    const lines = a.rows.map((r) => r.text);
+    const vis = this.visibleRows();
+    const rows = a.rows;
     const go = (p: { row: number; col: number }) => {
       c.row = p.row;
       c.col = p.col;
       c.want = p.col;
     };
-    const len = () => lines[c.row]?.length ?? 0;
+    const len = () => rows[c.row]?.text.length ?? 0;
     switch (key) {
       case "j": case "ArrowDown": this.setRow(c.row + n); break;
       case "k": case "ArrowUp": this.setRow(c.row - n); break;
       case "h": case "ArrowLeft": c.col = Math.max(0, c.col - n); c.want = c.col; break;
       case "l": case "ArrowRight": c.col = Math.min(Math.max(0, len() - 1), c.col + n); c.want = c.col; break;
-      case "w": for (let i = 0; i < n; i++) go(wordForward(lines, c)); break;
-      case "b": for (let i = 0; i < n; i++) go(wordBack(lines, c)); break;
-      case "e": for (let i = 0; i < n; i++) go(wordEnd(lines, c)); break;
+      case "w": for (let i = 0; i < n; i++) go(wordForward(rows, c)); break;
+      case "b": for (let i = 0; i < n; i++) go(wordBack(rows, c)); break;
+      case "e": for (let i = 0; i < n; i++) go(wordEnd(rows, c)); break;
       case "0": case "Home": c.col = 0; c.want = 0; break;
-      case "^": c.col = Math.max(0, (lines[c.row] ?? "").search(/\S/)); c.want = c.col; break;
+      case "^": c.col = Math.max(0, (rows[c.row]?.text ?? "").search(/\S/)); c.want = c.col; break;
       case "$": case "End": c.col = Math.max(0, len() - 1); c.want = 1e9; break;
-      case "G": this.setRow(count != null ? count - 1 : a.rows.length - 1); break;
+      case "G": this.setRow(count != null ? count - 1 : rows.length - 1); break;
       case "C-d": this.setRow(c.row + Math.floor(vis / 2) * n); c.top += Math.floor(vis / 2) * n; break;
       case "C-u": this.setRow(c.row - Math.floor(vis / 2) * n); c.top -= Math.floor(vis / 2) * n; break;
       case "C-f": case "PageDown": this.setRow(c.row + vis * n); c.top += vis * n; break;
@@ -282,12 +296,11 @@ export class Keys {
       case "C-e": c.top += n; if (c.row < c.top) this.setRow(c.top); break;
       case "C-y": c.top = Math.max(0, c.top - n); if (c.row >= c.top + vis) this.setRow(c.top + vis - 1); break;
       case "H": this.setRow(c.top); break;
-      case "M": this.setRow(c.top + Math.floor(Math.min(vis, a.rows.length - c.top) / 2)); break;
-      case "L": this.setRow(Math.min(a.rows.length, c.top + vis) - 1); break;
+      case "M": this.setRow(c.top + Math.floor(Math.min(vis, rows.length - c.top) / 2)); break;
+      case "L": this.setRow(Math.min(rows.length, c.top + vis) - 1); break;
       case "}": case "{": {
-        const owners = a.rows.map((r) => r.e);
         let r = c.row;
-        for (let i = 0; i < n; i++) r = entryJump(owners, r, key === "}" ? 1 : -1);
+        for (let i = 0; i < n; i++) r = entryJump(rows, r, key === "}" ? 1 : -1, (row) => row.e);
         c.row = r;
         c.col = 0;
         c.want = 0;
@@ -295,7 +308,7 @@ export class Keys {
       }
       default: return false;
     }
-    c.follow = c.row === a.rows.length - 1 && !["C-e", "C-y"].includes(key);
+    c.follow = c.row === rows.length - 1 && !["C-e", "C-y"].includes(key);
     return true;
   }
 
@@ -304,7 +317,7 @@ export class Keys {
     const q = a.lastSearch;
     if (!q) return;
     const c = a.cursor();
-    const hit = find(a.rows.map((r) => r.text), q, c, forward);
+    const hit = find(a.rows, q, c, forward);
     if (!hit) return a.setFlash(`not found: ${q}`, true);
     c.row = hit.pos.row;
     c.col = hit.pos.col;
@@ -313,7 +326,6 @@ export class Keys {
     if (hit.wrapped) a.setFlash(forward ? "search hit bottom, continuing at top" : "search hit top, continuing at bottom");
   }
 
-  /** `gx`: opens the link under the cursor in a new tab, else the row's first link. */
   /** `gx` (any link) or `gf` (files only): the link under the cursor, else the row's first. */
   private openLink(row: Row | undefined, col: number, files = false) {
     const a = this.app;
@@ -325,9 +337,8 @@ export class Keys {
   }
 
   /** Keys of a pick list (changed files, models). */
-  private listKey(key: string): boolean {
+  private listKey(l: ListPane, key: string): boolean {
     const a = this.app;
-    const l = a.listView!;
     const n = l.items.length;
     switch (key) {
       case "j": case "ArrowDown": l.sel = Math.min(n - 1, l.sel + 1); break;
@@ -337,16 +348,15 @@ export class Keys {
       case "Enter": case "l": a.pickListed(); break;
       case "q": case "Escape": case "h": a.closeList(); break;
       case "i": a.closeList(); this.startInsert(); break;
-      case ":": a.mode = "command"; a.minibuf = ""; break;
+      case ":": a.enterCommand(); break;
       default: return false;
     }
     return true;
   }
 
   /** Keys of the comment queue (`Q`). */
-  private queueKey(key: string): boolean {
+  private queueKey(q: CommentQueuePane, key: string): boolean {
     const a = this.app;
-    const q = a.queueView!;
     const n = a.cur.comments.length;
     if (a.pending === "d") {
       a.pending = null;
@@ -364,16 +374,15 @@ export class Keys {
       case "e": case "Enter": a.editQueued(); break;
       case "i": a.closeQueue(); this.startInsert(); break;
       case "q": case "Q": case "Escape": a.closeQueue(); break;
-      case ":": a.mode = "command"; a.minibuf = ""; break;
+      case ":": a.enterCommand(); break;
       default: return false;
     }
     return true;
   }
 
   /** Keys of the file view; false for keys it leaves to the transcript's handling. */
-  private fileKey(key: string): boolean {
+  private fileKey(f: FileView, key: string): boolean {
     const a = this.app;
-    const f = a.file!;
     switch (key) {
       case "Tab": f.toggleFull(); break;
       case "r": a.reloadFile(); a.setFlash("reloaded"); break;
@@ -394,7 +403,7 @@ export class Keys {
   /** Folds or unfolds the tool output or reasoning under the cursor. */
   fold(): boolean {
     const a = this.app;
-    if (a.file) return false;
+    if (a.panes.top()) return false;
     const v = a.shown();
     const c = v.cur;
     const e = a.rows[c.row]?.e;
@@ -410,30 +419,25 @@ export class Keys {
 
   private yankSelection(): boolean {
     const a = this.app;
+    const m = a.modeState;
+    if (m.kind !== "visual" && m.kind !== "vline") return false;
     const c = a.cursor();
-    const v = a.vAnchor!;
+    const v = m.anchor;
     const b = { row: c.row, col: c.col };
     const [s, t] = v.row < b.row || (v.row === b.row && v.col <= b.col) ? [v, b] : [b, v];
     const sel = a.rows.slice(s.row, t.row + 1);
-    const text = a.mode === "vline"
+    const text = m.kind === "vline"
       ? sel.map((r) => r.text).join("\n")
       : sel.map((r, i) => r.text.slice(i === 0 ? s.col : 0, i === sel.length - 1 ? t.col + 1 : undefined)).join("\n");
-    this.copy(text, `${sel.length} line${sel.length === 1 ? "" : "s"}`);
-    a.mode = "normal";
+    a.copyText(text, `${sel.length} line${sel.length === 1 ? "" : "s"}`);
+    a.enterNormal();
     c.row = s.row;
     c.col = s.col;
     return true;
   }
 
-  copy(text: string, what: string) {
-    navigator.clipboard?.writeText(text).then(
-      () => this.app.setFlash(`copied ${what}`),
-      () => this.app.setFlash("the browser refused the clipboard", true),
-    ).finally(() => this.app.redraw());
-  }
-
   startInsert() {
-    this.app.mode = "insert";
+    this.app.enterInsert();
     this.input.focus();
     const n = this.input.value.length;
     this.input.setSelectionRange(n, n);
@@ -444,19 +448,19 @@ export class Keys {
     const first = a.rows.findIndex((r) => r.dia?.key === key && r.diaRow === 0);
     if (first < 0) return;
     const d = a.rows[first].dia!;
-    a.diagram = d;
-    a.mode = "diagram";
+    a.enterDiagram(d);
     const c = a.cursor();
     c.row = first;
     c.follow = false;
-    if (scroll && (first < c.top || first + d.rows > c.top + this.view.visibleRows())) c.top = Math.max(0, first - 1);
+    if (scroll && (first < c.top || first + d.rows > c.top + this.visibleRows())) c.top = Math.max(0, first - 1);
   }
 
   leaveDiagram() {
-    this.app.diagram = null;
-    this.app.mode = "normal";
+    this.app.enterNormal();
     // Keys typed in a frame go to the frame: hand the focus back to the page.
-    if (document.activeElement instanceof HTMLIFrameElement) document.activeElement.blur();
+    if (typeof document !== "undefined" && document.activeElement instanceof HTMLIFrameElement) {
+      document.activeElement.blur();
+    }
   }
 
   /** Keys typed in the prompt box: only what the textarea does not do itself. */
@@ -467,7 +471,7 @@ export class Keys {
     switch (key) {
       case "Escape":
         a.discardQueueEdit();
-        a.mode = "normal";
+        a.enterNormal();
         t.blur();
         return true;
       case "S-Tab":

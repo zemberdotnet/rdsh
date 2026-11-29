@@ -1,9 +1,12 @@
 // Draws the app onto the grid: transcript rows, rail, separator, status line, help.
+// `View.draw()` is strictly read-only on `App` and uses per-region fingerprints so 100ms
+// spinner ticks only repaint regions whose visible content actually changed.
 
 import type { App } from "./app.ts";
 import { frameUrl, Frames } from "./diagram.ts";
+import { applyRanges, esc, type ClassRange } from "./dom.ts";
 import { FormPanel } from "./form.ts";
-import { fit, SPIN, type Seg } from "./layout.ts";
+import { fit, SPIN, type Row, type Seg } from "./layout.ts";
 import { matches } from "./motion.ts";
 
 export const GUTTER = 2;
@@ -12,7 +15,26 @@ export const RAIL_W = 28;
 const $ = (s: string) => document.querySelector(s) as HTMLElement;
 /** Queued messages listed above the prompt; more collapse into a "+N more" row. */
 const QUEUE_ROWS = 4;
-const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]!);
+/** Maximum height of a diagram in rows (matches `layout.ts`), used to bound viewport scans. */
+const MAX_DIAGRAM_ROWS = 60;
+
+interface Fingerprints {
+  linesKey: string;
+  visibleRows: Row[];
+  contentKey: string;
+  overlaysKey: string;
+  cursorKey: string;
+  rail: string;
+  queue: string;
+  comment: string;
+  sep: string;
+  prompt: string;
+  statusLeft: string;
+  statusRight: string;
+  help: string;
+  helpBuiltVersion: string;
+  title: string;
+}
 
 export class View {
   cw = 8.4;
@@ -23,6 +45,24 @@ export class View {
   onQuestion: () => void = () => {};
   main = $("#main");
   private app: App;
+  private fp: Fingerprints = {
+    linesKey: "",
+    visibleRows: [],
+    contentKey: "",
+    overlaysKey: "",
+    cursorKey: "",
+    rail: "",
+    queue: "",
+    comment: "\u0000init",
+    sep: "",
+    prompt: "",
+    statusLeft: "",
+    statusRight: "",
+    help: "",
+    helpBuiltVersion: "",
+    title: "",
+  };
+
   constructor(app: App) {
     this.app = app;
     this.frames = new Frames($("#overlays"), () => frameUrl(location));
@@ -67,16 +107,23 @@ export class View {
     return Math.max(3, Math.floor(this.main.clientHeight / this.lh));
   }
 
-  draw() {
+  /**
+   * Updates structural panels (rail visibility, form panel) before measuring the viewport and
+   * running `app.prepare(cols, visibleRows)`. Read-only on `App`.
+   */
+  syncPanels() {
     const a = this.app;
-    a.refreshRail();
     $("#rail").classList.toggle("hidden", !a.railOpen);
     // The form belongs to the session on screen; previews and traces show none.
     const q = a.previewing() || a.cur.readOnly ? null : a.cur.question;
     const wasOpen = this.form.open;
     this.form.sync(q);
     if (q && !wasOpen) this.onQuestion();
-    a.relayout(this.cols());
+  }
+
+  /** Read-only render pass over prepared `App` state; skips regions whose fingerprint matches. */
+  draw() {
+    const a = this.app;
     this.drawTranscript();
     this.drawRail();
     this.drawQueue();
@@ -87,35 +134,23 @@ export class View {
     this.drawHelp();
     const v = a.cur;
     const title = a.railRows.find((r) => r.host === v.host && r.id === v.id)?.title;
-    document.title = title ? `${fit(title, 40)} · rdsh` : "rdsh";
+    const nextTitle = title ? `${fit(title, 40)} · rdsh` : "rdsh";
+    if (nextTitle !== this.fp.title) {
+      this.fp.title = nextTitle;
+      document.title = nextTitle;
+    }
   }
 
-  /** Keeps the cursor inside the rows and the rows around it on screen. */
-  clamp() {
-    const a = this.app;
-    const c = a.cursor();
-    const rows = a.rows;
-    const vis = this.visibleRows();
-    if (c.follow) c.row = Math.max(0, rows.length - 1);
-    c.row = Math.max(0, Math.min(c.row, rows.length - 1));
-    const len = rows[c.row]?.text.length ?? 0;
-    c.col = Math.max(0, Math.min(c.col, a.mode === "visual" ? len : Math.max(0, len - 1)));
-    if (c.row < c.top) c.top = c.row;
-    if (c.row >= c.top + vis) c.top = c.row - vis + 1;
-    c.top = Math.max(0, Math.min(c.top, Math.max(0, rows.length - vis)));
-    if (c.row < c.top) c.top = c.row;
-  }
-
-  private visual(i: number): { a: number; b: number; cls: string }[] {
+  private visual(i: number): ClassRange[] {
     const app = this.app;
+    const m = app.modeState;
     const c = app.cursor();
-    const v = app.vAnchor;
-    if (!v) return [];
-    if (app.mode === "vline") {
+    if (m.kind === "vline") {
+      const v = m.anchor;
       return i >= Math.min(v.row, c.row) && i <= Math.max(v.row, c.row) ? [{ a: 0, b: 1e9, cls: "vis" }] : [];
     }
-    if (app.mode === "visual") {
-      let s = v;
+    if (m.kind === "visual") {
+      let s = m.anchor;
       let e = { row: c.row, col: c.col };
       if (e.row < s.row || (e.row === s.row && e.col < s.col)) [s, e] = [e, s];
       if (i < s.row || i > e.row) return [];
@@ -126,74 +161,142 @@ export class View {
 
   private drawTranscript() {
     const a = this.app;
-    this.clamp();
     const c = a.cursor();
     const rows = a.rows;
-    const vis = this.visibleRows();
-    const q = a.mode === "search" ? a.minibuf : a.lastSearch;
+    const vis = a.visibleRows;
+    const m = a.modeState;
+    const q = m.kind === "search" ? m.text : a.lastSearch;
     const from = Math.max(0, c.top - 4);
     const to = Math.min(rows.length, c.top + vis + 4);
-    let html = "";
-    for (let i = from; i < to; i++) {
-      const r = rows[i];
-      const ranges = [...this.visual(i), ...(q ? matches(r.text, q).map(([a, b]) => ({ a, b, cls: "match" })) : [])];
-      const dead = r.dia && r.diaRow === 0 ? this.frames.dead.get(r.dia.key) : undefined;
-      if (dead) {
-        html += `<div class="row"><span>  </span><span class="bad">✗ diagram removed: ${esc(dead)}</span></div>`;
-        continue;
+    const visKey = m.kind === "visual" || m.kind === "vline"
+      ? `${m.kind}:${m.anchor.row},${m.anchor.col}:${c.row},${c.col}`
+      : "";
+    const linesKey = `${from}:${to}:${this.lh}:${q ?? ""}:${visKey}:${this.frames.deadVersion}`;
+
+    let rowsSame = linesKey === this.fp.linesKey && this.fp.visibleRows.length === to - from;
+    if (rowsSame) {
+      for (let i = from; i < to; i++) {
+        if (this.fp.visibleRows[i - from] !== rows[i]) {
+          rowsSame = false;
+          break;
+        }
       }
-      html += `<div class="row${r.bg ? " " + r.bg : ""}"><span class="${r.g[1]}">${esc(r.g[0])}</span>${paint(r.segs, ranges)}</div>`;
     }
-    const lines = $("#lines");
-    lines.style.paddingTop = `${from * this.lh}px`;
-    lines.innerHTML = html;
-    const content = $("#content");
-    // A plain offset, not a transform: a transformed layer can be drawn less sharply.
-    content.style.top = `${-c.top * this.lh}px`;
-    content.style.height = `${rows.length * this.lh}px`;
 
-    // Diagram frames over their reserved rows.
-    const live = new Set<string>();
+    if (!rowsSame) {
+      let html = "";
+      const snap: Row[] = new Array(to - from);
+      for (let i = from; i < to; i++) {
+        const r = rows[i];
+        snap[i - from] = r;
+        const visRanges = this.visual(i);
+        const searchRanges: ClassRange[] = q ? matches(r.text, q).map(([start, end]) => ({ a: start, b: end, cls: "match" })) : [];
+        const ranges = visRanges.length && searchRanges.length
+          ? [...visRanges, ...searchRanges]
+          : visRanges.length ? visRanges : searchRanges;
+        const dead = r.dia && r.diaRow === 0 ? this.frames.dead.get(r.dia.key) : undefined;
+        if (dead) {
+          html += `<div class="row"><span>  </span><span class="bad">✗ diagram removed: ${esc(dead)}</span></div>`;
+          continue;
+        }
+        html += `<div class="row${r.bg ? " " + r.bg : ""}"><span class="${r.g[1]}">${esc(r.g[0])}</span>${paint(r.segs, ranges)}</div>`;
+      }
+      const lines = $("#lines");
+      lines.style.paddingTop = `${from * this.lh}px`;
+      lines.innerHTML = html;
+      this.fp.linesKey = linesKey;
+      this.fp.visibleRows = snap;
+    }
+
+    const contentKey = `${c.top}:${rows.length}:${this.lh}`;
+    if (contentKey !== this.fp.contentKey) {
+      const content = $("#content");
+      // A plain offset, not a transform: a transformed layer can be drawn less sharply.
+      content.style.top = `${-c.top * this.lh}px`;
+      content.style.height = `${rows.length * this.lh}px`;
+      this.fp.contentKey = contentKey;
+    }
+
+    // Diagram frames over their reserved rows (bounded scan around the viewport).
     const width = this.main.clientWidth;
-    rows.forEach((r, i) => {
-      if (!r.dia || r.diaRow !== 0) return;
+    const activeDiagramKey = m.kind === "diagram" ? m.diagram.key : "";
+    const scanFrom = Math.max(0, c.top - 20 - MAX_DIAGRAM_ROWS);
+    const scanTo = Math.min(rows.length, c.top + vis + 21);
+    const visibleDiagrams: { i: number; key: string; script: string; title: string; rows: number }[] = [];
+    let overlaysKey = `${width}:${this.lh}:${this.cw}:${activeDiagramKey}:${this.frames.deadVersion}`;
+    for (let i = scanFrom; i < scanTo; i++) {
+      const r = rows[i];
+      if (!r.dia || r.diaRow !== 0) continue;
       const d = r.dia;
-      if (i + d.rows < c.top - 20 || i > c.top + vis + 20) return; // far off screen: hidden
-      live.add(d.key);
-      const f = this.frames.get(d.key, d.script, d.title);
-      if (!f) return;
-      f.style.display = "";
-      f.style.top = `${i * this.lh + 2}px`;
-      f.style.left = `${GUTTER * this.cw}px`;
-      f.style.width = `${Math.min(width - (GUTTER + 2) * this.cw, 1200)}px`;
-      f.style.height = `${d.rows * this.lh - 4}px`;
-      f.classList.toggle("active", a.diagram?.key === d.key);
-    });
-    this.frames.hideExcept(live);
+      if (i + d.rows < c.top - 20 || i > c.top + vis + 20) continue;
+      visibleDiagrams.push({ i, key: d.key, script: d.script, title: d.title, rows: d.rows });
+      overlaysKey += `|${i}:${d.key}:${d.rows}:${d.script.length}`;
+    }
+    if (overlaysKey !== this.fp.overlaysKey) {
+      const live = new Set<string>();
+      for (const d of visibleDiagrams) {
+        live.add(d.key);
+        const f = this.frames.get(d.key, d.script, d.title);
+        if (!f) continue;
+        f.style.display = "";
+        f.style.top = `${d.i * this.lh + 2}px`;
+        f.style.left = `${GUTTER * this.cw}px`;
+        f.style.width = `${Math.min(width - (GUTTER + 2) * this.cw, 1200)}px`;
+        f.style.height = `${d.rows * this.lh - 4}px`;
+        f.classList.toggle("active", activeDiagramKey === d.key);
+      }
+      this.frames.hideExcept(live);
+      this.fp.overlaysKey = overlaysKey;
+    }
 
-    const cur = $("#cursor");
     const r = rows[c.row];
-    cur.className = a.mode === "insert" || a.mode === "diagram" || a.mode === "form" || !r || r.dia ? "off" : a.railFocus ? "dim" : "";
-    cur.style.top = `${c.row * this.lh}px`;
-    cur.style.left = `${(GUTTER + c.col) * this.cw}px`;
-    cur.style.width = `${this.cw}px`;
-    // The character under the cursor, drawn inverted (no blend mode: it can blur the text).
-    cur.textContent = r && !r.dia ? (r.g[0] + r.text)[GUTTER + c.col] ?? " " : " ";
+    const curCls = m.kind === "insert" || m.kind === "diagram" || m.kind === "form" || !r || r.dia ? "off" : a.railFocus ? "dim" : "";
+    const ch = r && !r.dia ? (r.g[0] + r.text)[GUTTER + c.col] ?? " " : " ";
+    const cursorKey = `${c.row}:${c.col}:${curCls}:${ch}:${this.lh}:${this.cw}`;
+    if (cursorKey !== this.fp.cursorKey) {
+      const cur = $("#cursor");
+      cur.className = curCls;
+      cur.style.top = `${c.row * this.lh}px`;
+      cur.style.left = `${(GUTTER + c.col) * this.cw}px`;
+      cur.style.width = `${this.cw}px`;
+      // The character under the cursor, drawn inverted (no blend mode: it can blur the text).
+      cur.textContent = ch;
+      this.fp.cursorKey = cursorKey;
+    }
   }
 
   private drawRail() {
     const a = this.app;
+    if (!a.railOpen) {
+      this.fp.rail = "closed";
+      return;
+    }
     const el = $("#rail");
-    if (!a.railOpen) return;
-    const head = `<div class="row"><span class="${a.railFocus ? "aqua" : "dim"} b"> SESSIONS</span>${a.railHidden ? `<span class="dim"> +${a.railHidden} old</span>` : ""}</div>`;
     const rows = a.railRows;
     const vis = Math.max(1, Math.floor(el.clientHeight / this.lh) - 1);
     const sel = a.railIndex();
     const top = Math.max(0, Math.min(sel - Math.floor(vis / 2), rows.length - vis));
+    const slice = rows.slice(top, top + vis);
+
+    let hasSpinner = false;
+    let rowsFp = "";
+    for (let k = 0; k < slice.length; k++) {
+      const r = slice[k];
+      const current = !r.header && r.host === a.cur.host && r.id === a.cur.id;
+      if (!r.header && r.live === "running" && (r.depth > 0 || !current)) hasSpinner = true;
+      const ok = r.header ? (a.hosts[r.host]?.connected ? 1 : 0) : 0;
+      rowsFp += `\u0001${r.host}:${r.id}:${r.header ? 1 : 0}:${r.depth}:${r.live ?? ""}:${ok}:${r.title}`;
+    }
+    const spinIdx = hasSpinner ? a.spin % SPIN.length : -1;
+    const key = `${a.railFocus ? 1 : 0}:${a.railHidden}:${a.connected ? 1 : 0}:${a.cur.host}:${a.cur.id}:${sel}:${top}:${vis}:${spinIdx}:${rowsFp}`;
+    if (key === this.fp.rail) return;
+    this.fp.rail = key;
+
+    const head = `<div class="row"><span class="${a.railFocus ? "aqua" : "dim"} b"> SESSIONS</span>${a.railHidden ? `<span class="dim"> +${a.railHidden} old</span>` : ""}</div>`;
     const spin = SPIN[a.spin % SPIN.length] + " ";
     let html = head;
     if (!rows.length) html += `<div class="row dim"> ${a.connected ? "no sessions here yet" : "connecting…"}</div>`;
-    rows.slice(top, top + vis).forEach((r, k) => {
+    slice.forEach((r, k) => {
       const i = top + k;
       const selected = a.railFocus && i === sel;
       const current = !r.header && r.host === a.cur.host && r.id === a.cur.id;
@@ -220,8 +323,12 @@ export class View {
 
   /** The review comment editor: what the comment is on, a quote of it, and the text box. */
   private drawComment() {
-    const el = $("#comment");
     const d = this.app.commentDraft();
+    const key = d ? `${d.title}\u0000${d.excerpt}` : "";
+    if (key === this.fp.comment) return;
+    this.fp.comment = key;
+
+    const el = $("#comment");
     const input = $("#comment-input") as HTMLTextAreaElement;
     if (!d) {
       if (!el.hidden) {
@@ -246,14 +353,19 @@ export class View {
     const el = $("#queue");
     const v = a.shown();
     const queued = a.previewing() ? [] : v.queued;
+    const n = queued.length ? (Math.floor(el.clientWidth / this.cw) || 80) : 0;
+    const editing = v.queueEdit?.id ?? -1;
+    let key = `${queued.length}:${n}:${editing}`;
+    for (let i = 0; i < queued.length; i++) key += `\u0001${queued[i].id}:${queued[i].text}`;
+    if (key === this.fp.queue) return;
+    this.fp.queue = key;
+
     el.hidden = !queued.length;
     if (!queued.length) {
       el.innerHTML = "";
       return;
     }
-    const n = Math.floor(el.clientWidth / this.cw) || 80;
     const shown = queued.length > QUEUE_ROWS ? QUEUE_ROWS - 1 : queued.length;
-    const editing = v.queueEdit?.id;
     let html = "";
     queued.slice(0, shown).forEach((t, i) => {
       const first = t.text.split("\n").find((l) => l.trim())?.trim() ?? "";
@@ -269,16 +381,24 @@ export class View {
   private drawSep() {
     const a = this.app;
     const v = a.shown();
-    const n = Math.floor($("#sep").clientWidth / this.cw);
+    const sepEl = $("#sep");
+    const n = Math.floor(sepEl.clientWidth / this.cw);
+    const preview = a.previewing();
+    const secs = v.activity ? Math.floor((Date.now() - v.turnStarted) / 1000) : -1;
+    const spinIdx = v.activity ? a.spin % SPIN.length : -1;
+    const edit = preview ? null : v.queueEdit;
+    const editKey = edit ? `${edit.submitted !== null ? 1 : 0}:${a.mode === "insert" ? 1 : 0}` : "";
+    const nc = preview ? 0 : v.comments.length;
+    const key = `${n}:${a.connected ? 1 : 0}:${preview ? 1 : 0}:${v.readOnly ? 1 : 0}:${v.activity ?? ""}:${secs}:${spinIdx}:${v.queued.length}:${editKey}:${nc}:${a.mode === "insert" ? 1 : 0}`;
+    if (key === this.fp.sep) return;
+    this.fp.sep = key;
+
     let left = "";
     let cls = "blue";
-    const preview = a.previewing();
     if (v.activity) {
-      const secs = Math.floor((Date.now() - v.turnStarted) / 1000);
       left = ` ${SPIN[a.spin % SPIN.length]} ${v.activity} · ${secs}s `;
       cls = "run";
     } else if (preview) left = v.readOnly ? " preview · Enter opens " : " preview · Enter switches ";
-    const edit = preview ? null : v.queueEdit;
     let queue = v.queued.length ? ` ${v.queued.length} queued` : "";
     if (edit) {
       const hint = edit.submitted !== null ? "saving edit…" : a.mode === "insert" ? "editing · Enter saves · Esc discards" : "editing · i to resume";
@@ -287,51 +407,78 @@ export class View {
       queue += a.mode === "insert" ? " · ↑ recall" : " · i then ↑ recall";
     }
     if (queue) queue += " ";
-    const nc = preview ? 0 : v.comments.length;
     if (nc) queue += ` ● ${nc} comment${nc === 1 ? "" : "s"} queued (Q to review) `;
     if (!a.connected) {
       left = " disconnected from rdsh web — reconnecting… ";
       cls = "bad";
     }
-    $("#sep").innerHTML = `<span class="dim">──</span>${queue ? `<span class="aqua">${esc(queue)}</span>` : ""}${left ? `<span class="${cls}">${esc(left)}</span>` : ""}<span class="dim">${"─".repeat(Math.max(0, n - 2 - left.length - queue.length))}</span>`;
+    sepEl.innerHTML = `<span class="dim">──</span>${queue ? `<span class="aqua">${esc(queue)}</span>` : ""}${left ? `<span class="${cls}">${esc(left)}</span>` : ""}<span class="dim">${"─".repeat(Math.max(0, n - 2 - left.length - queue.length))}</span>`;
   }
 
   drawPrompt() {
     const inp = $("#input") as HTMLTextAreaElement;
     const a = this.app;
-    inp.classList.toggle("ro", a.previewing() || a.cur.readOnly);
+    const ro = a.previewing() || a.cur.readOnly;
+    const rows = Math.min(10, Math.max(1, inp.value.split("\n").length));
+    const key = `${ro ? 1 : 0}:${a.cur.readOnly ? 1 : 0}:${rows}`;
+    if (key === this.fp.prompt) return;
+    this.fp.prompt = key;
+
+    inp.classList.toggle("ro", ro);
     inp.placeholder = a.cur.readOnly ? "read-only trace" : "";
-    inp.rows = Math.min(10, Math.max(1, inp.value.split("\n").length));
+    inp.rows = rows;
   }
 
   private drawStatus() {
     const a = this.app;
-    const label = { normal: "NORMAL", insert: "INSERT", visual: "VISUAL", vline: "V-LINE", command: "COMMAND", search: "SEARCH", diagram: "DIAGRAM", form: "FORM", comment: "COMMENT" }[a.mode];
-    // Classes, not style attributes: the page's CSP allows no inline styles.
-    let left = `<span class="badge m-${a.mode}"> ${label} </span>`;
-    if (a.mode === "command") left += ` :${esc(a.minibuf)}<span class="caret"> </span>`;
-    else if (a.mode === "search") left += ` ${a.searchFwd ? "/" : "?"}${esc(a.minibuf)}<span class="caret"> </span>`;
-    else {
-      const asking = a.mode !== "form" && this.form.open;
-      const what = a.railFocus ? "sessions" : a.mode === "diagram" ? "hjkl pan · +/- zoom · 0 reset · Esc leaves" : a.mode === "form" ? "answering" : asking ? "the agent asks: i answers the form · o replies in words" : "chat";
-      left += `<span class="dim"> ${what} </span>`;
-      if (a.flash) left += `<span class="${a.flashErr ? "err" : "run"}"> ${esc(a.flash)}</span>`;
+    const m = a.modeState;
+    const asking = m.kind !== "form" && this.form.open;
+    const minibuf = m.kind === "command" || m.kind === "search" ? m.text : "";
+    const fwd = m.kind === "search" ? (m.forward ? 1 : 0) : 0;
+    const leftKey = `${m.kind}:${minibuf}:${fwd}:${asking ? 1 : 0}:${a.railFocus ? 1 : 0}:${a.flash ?? ""}:${a.flashErr ? 1 : 0}`;
+    if (leftKey !== this.fp.statusLeft) {
+      this.fp.statusLeft = leftKey;
+      const label = {
+        normal: "NORMAL", insert: "INSERT", visual: "VISUAL", vline: "V-LINE",
+        command: "COMMAND", search: "SEARCH", diagram: "DIAGRAM", form: "FORM", comment: "COMMENT",
+      }[m.kind];
+      // Classes, not style attributes: the page's CSP allows no inline styles.
+      let left = `<span class="badge m-${m.kind}"> ${label} </span>`;
+      if (m.kind === "command") left += ` :${esc(m.text)}<span class="caret"> </span>`;
+      else if (m.kind === "search") left += ` ${m.forward ? "/" : "?"}${esc(m.text)}<span class="caret"> </span>`;
+      else {
+        const what = a.railFocus ? "sessions" : m.kind === "diagram" ? "hjkl pan · +/- zoom · 0 reset · Esc leaves" : m.kind === "form" ? "answering" : asking ? "the agent asks: i answers the form · o replies in words" : "chat";
+        left += `<span class="dim"> ${what} </span>`;
+        if (a.flash) left += `<span class="${a.flashErr ? "err" : "run"}"> ${esc(a.flash)}</span>`;
+      }
+      $("#status .l").innerHTML = left;
     }
+
     const v = a.shown();
-    const k = (n: number) => (n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n));
     const pend = `${a.count ?? ""}${a.pending === "W" ? "^␣" : a.pending ?? ""}`;
     const host = a.hosts.length > 1 ? `${a.hosts[v.host]?.name ?? "?"} @ ` : "";
-    const right = v.id
-      ? `${v.length ? `len ${esc(v.length)} · ` : ""}<span class="e-${a.effort}">${esc(v.model || "?")}</span> · ↑${k(v.usage.prompt_tokens)} ↓${k(v.usage.completion_tokens)} · ${esc(host + v.id.slice(0, 15))} `
-      : `<span class="e-${a.effort}">thinking ${a.effort}</span> `;
-    $("#status .l").innerHTML = left;
-    $("#status .r").innerHTML = `${pend ? `<span class="fgdim">${esc(pend)}</span>   ` : ""}${right}`;
+    const rightKey = `${pend}:${v.id}:${v.length ?? ""}:${a.effort}:${v.model}:${v.usage.prompt_tokens}:${v.usage.completion_tokens}:${host}`;
+    if (rightKey !== this.fp.statusRight) {
+      this.fp.statusRight = rightKey;
+      const k = (n: number) => (n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n));
+      const right = v.id
+        ? `${v.length ? `len ${esc(v.length)} · ` : ""}<span class="e-${a.effort}">${esc(v.model || "?")}</span> · ↑${k(v.usage.prompt_tokens)} ↓${k(v.usage.completion_tokens)} · ${esc(host + v.id.slice(0, 15))} `
+        : `<span class="e-${a.effort}">thinking ${a.effort}</span> `;
+      $("#status .r").innerHTML = `${pend ? `<span class="fgdim">${esc(pend)}</span>   ` : ""}${right}`;
+    }
   }
 
   private drawHelp() {
+    const key = `${this.app.help ? 1 : 0}:${this.app.version}`;
+    if (key === this.fp.help) return;
+    this.fp.help = key;
+
     const el = $("#help");
     el.classList.toggle("open", this.app.help);
     if (!this.app.help) return;
+    if (this.fp.helpBuiltVersion === this.app.version) return;
+    this.fp.helpBuiltVersion = this.app.version;
+
     const H = (t: string) => `<span class="h">${t}</span>\n`;
     const K = (k: string, d: string) => `  <span class="k">${esc(k.padEnd(28))}</span>${esc(d)}\n`;
     el.innerHTML =
@@ -362,23 +509,14 @@ export class View {
   }
 }
 
-/** HTML of styled segments with `ranges` (columns) painted over them. */
-export function paint(segs: Seg[], ranges: { a: number; b: number; cls: string }[]): string {
+/** HTML of styled segments with `ranges` (columns) painted over them using sweep-line marking. */
+export function paint(segs: Seg[], ranges: readonly ClassRange[]): string {
+  const marked = ranges.length ? applyRanges(segs, ranges) : segs;
   let html = "";
-  let col = 0;
-  for (const [t, c] of segs) {
-    let i = 0;
-    while (i < t.length) {
-      const at = (x: number) => ranges.find((r) => col + x >= r.a && col + x < r.b);
-      const r = at(i);
-      let j = i + 1;
-      while (j < t.length && at(j) === r) j++;
-      const cls = `${c}${r ? " " + r.cls : ""}`.trim();
-      const piece = esc(t.slice(i, j));
-      html += cls ? `<span class="${cls}">${piece}</span>` : piece;
-      i = j;
-    }
-    col += t.length;
+  for (const [t, c] of marked) {
+    if (!t) continue;
+    const piece = esc(t);
+    html += c ? `<span class="${c}">${piece}</span>` : piece;
   }
   return html;
 }

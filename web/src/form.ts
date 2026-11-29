@@ -4,9 +4,8 @@
 // move between fields, Enter in a one-line field goes to the next, Ctrl-Enter goes to the next
 // form or submits, Ctrl-p goes back, Esc returns to the chat (the form stays until answered).
 
+import { esc } from "./dom.ts";
 import type { Answer, Ask, Field, Value } from "./proto.ts";
-
-const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]!);
 
 /** Starting values from the fields' defaults. */
 export function initialValues(ask: Ask): Record<string, Value | undefined> {
@@ -135,7 +134,7 @@ export class FormPanel {
           : `<input type="text" placeholder="${esc(f.placeholder ?? "")}" value="${esc(String(v ?? ""))}">`;
         break;
       case "number":
-        body = `<input type="number" ${f.min != null ? `min="${f.min}"` : ""} ${f.max != null ? `max="${f.max}"` : ""} value="${v ?? ""}">`;
+        body = `<input type="number"${f.min != null ? ` min="${esc(String(f.min))}"` : ""}${f.max != null ? ` max="${esc(String(f.max))}"` : ""} value="${esc(String(v ?? ""))}">`;
         break;
       case "confirm":
         body = [["yes", true], ["no", false]].map(([l, b]) =>

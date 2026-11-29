@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { collect, initialValues, problem } from "../src/form.ts";
+import { collect, FormPanel, initialValues, problem } from "../src/form.ts";
 import type { Ask } from "../src/proto.ts";
 import { SessionView } from "../src/session.ts";
 
@@ -48,4 +48,36 @@ test("a question waits in the session until answered or the turn ends", () => {
   s.apply({ type: "question", data: { call_id: "q2", ask } }, h);
   s.apply({ type: "turn_end", data: { cancelled: true, error: null } }, h);
   assert.equal(s.question, null);
+});
+
+test("FormPanel escapes number-field value, min, and max attributes", () => {
+  const host = {
+    hidden: true,
+    innerHTML: "",
+    addEventListener() {},
+    classList: { add() {} },
+  };
+  const panel = new FormPanel(host as unknown as HTMLElement);
+  const hostile = '1" onfocus="alert(1)';
+  const maliciousAsk: Ask = {
+    title: "Numbers <test>",
+    forms: [{
+      fields: [{
+        id: "qty",
+        label: "Quantity",
+        type: "number",
+        default: hostile as unknown as number,
+        min: '0" onmouseover="x()' as unknown as number,
+        max: '9" onclick="y()' as unknown as number,
+      }],
+    }],
+  };
+  panel.sync({ callId: "q-xss", ask: maliciousAsk });
+  assert.equal(host.hidden, false);
+  assert.ok(!host.innerHTML.includes('onfocus="alert(1)"'), "injected attribute must not break out of value");
+  assert.ok(!host.innerHTML.includes('onmouseover="x()"'), "injected attribute must not break out of min");
+  assert.ok(!host.innerHTML.includes('onclick="y()"'), "injected attribute must not break out of max");
+  assert.ok(host.innerHTML.includes('value="1&quot; onfocus=&quot;alert(1)"'));
+  assert.ok(host.innerHTML.includes('min="0&quot; onmouseover=&quot;x()"'));
+  assert.ok(host.innerHTML.includes('max="9&quot; onclick=&quot;y()"'));
 });
