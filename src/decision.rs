@@ -42,6 +42,7 @@ pub struct SystemOne {
     endpoint: String,
     api_key: Option<String>,
     model: String,
+    timeout: Duration,
 }
 
 impl SystemOne {
@@ -60,16 +61,13 @@ impl SystemOne {
         if cfg.decision_api_key.is_none() && !local {
             return Ok(None);
         }
-        let client = reqwest::Client::builder()
-            .connect_timeout(Duration::from_secs(5))
-            .timeout(Duration::from_millis(cfg.decision_timeout_ms))
-            .build()
-            .context("building decision HTTP client")?;
+        let client = crate::http::shared_client()?;
         Ok(Some(Self {
             client,
             endpoint,
             api_key: cfg.decision_api_key.clone(),
             model: cfg.decision_model.clone().unwrap_or_else(|| default_model.into()),
+            timeout: Duration::from_millis(cfg.decision_timeout_ms),
         }))
     }
 }
@@ -111,7 +109,7 @@ impl Decider for SystemOne {
                 "state": state,
                 "questions": {"q": {"type": "choice", "instructions": instructions, "criteria": criteria}},
             });
-            let mut req = self.client.post(&self.endpoint).json(&body);
+            let mut req = self.client.post(&self.endpoint).timeout(self.timeout).json(&body);
             if let Some(k) = &self.api_key {
                 req = req.bearer_auth(k);
             }

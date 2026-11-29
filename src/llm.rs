@@ -1,10 +1,10 @@
-//! Provider-neutral chat types, the `Provider` trait, and OpenAI-style wire conversion.
+//! Provider-neutral chat types and the `Provider` trait.
 
 use std::{collections::VecDeque, future::Future, pin::Pin, sync::Mutex, time::Duration};
 
 use anyhow::{Result, anyhow};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::Value;
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
@@ -160,56 +160,6 @@ pub trait Provider: Send + Sync {
     fn complete<'a>(&'a self, req: Request<'a>, on_delta: DeltaSink<'a>) -> BoxFuture<'a, Result<Completion>>;
 }
 
-/// Converts messages to OpenAI chat-completions JSON.
-///
-/// Reasoning is echoed back only for assistant messages after the latest user message:
-/// DeepSeek thinking mode requires it during a tool loop and ignores older reasoning. Those
-/// messages always carry the field, empty when the model skipped thinking, since a tool call
-/// without it in the current turn is rejected.
-pub fn wire_messages(messages: &[Message]) -> Vec<Value> {
-    let last_user = messages.iter().rposition(|m| matches!(m, Message::User { .. }));
-    messages
-        .iter()
-        .enumerate()
-        .map(|(i, m)| match m {
-            Message::System { content } => json!({"role": "system", "content": content}),
-            Message::User { content } => json!({"role": "user", "content": content}),
-            Message::Context { content } | Message::Directive { content } => {
-                json!({"role": "user", "content": content})
-            }
-            Message::Assistant { content, reasoning, tool_calls, .. } => {
-                let mut v = json!({"role": "assistant", "content": content});
-                if !tool_calls.is_empty() {
-                    v["tool_calls"] = tool_calls
-                        .iter()
-                        .map(|c| {
-                            json!({"id": c.id, "type": "function",
-                                   "function": {"name": c.name, "arguments": c.arguments}})
-                        })
-                        .collect();
-                }
-                if last_user.is_some_and(|u| i > u) {
-                    v["reasoning_content"] = json!(reasoning.as_deref().unwrap_or(""));
-                }
-                v
-            }
-            Message::Tool { call_id, content, .. } => {
-                json!({"role": "tool", "tool_call_id": call_id, "content": content})
-            }
-        })
-        .collect()
-}
-
-pub fn wire_tools(tools: &[ToolSpec]) -> Vec<Value> {
-    tools
-        .iter()
-        .map(|t| {
-            json!({"type": "function",
-                   "function": {"name": t.name, "description": t.description, "parameters": t.parameters}})
-        })
-        .collect()
-}
-
 /// A deterministic provider for tests and demos: replays queued assistant messages and
 /// records every request it receives.
 #[derive(Default)]
@@ -298,36 +248,6 @@ impl Provider for ScriptedProvider {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn wire_format_includes_tool_calls_and_recent_reasoning() {
-        let msgs = vec![
-            Message::System { content: "s".into() },
-            Message::Assistant { content: "old".into(), reasoning: Some("r0".into()), tool_calls: vec![], replay: vec![] },
-            Message::user("u"),
-            Message::Assistant {
-                content: String::new(),
-                reasoning: Some("r1".into()),
-                tool_calls: vec![ToolCall { id: "c1".into(), name: "bash".into(), arguments: "{}".into() }],
-                replay: vec![],
-            },
-            Message::Tool { call_id: "c1".into(), name: "bash".into(), content: "ok".into() },
-        ];
-        let w = wire_messages(&msgs);
-        assert!(w[1].get("reasoning_content").is_none());
-        assert_eq!(w[3]["reasoning_content"], "r1");
-        assert_eq!(w[3]["tool_calls"][0]["function"]["name"], "bash");
-        assert_eq!(w[4]["tool_call_id"], "c1");
-    }
-
-    #[test]
-    fn current_turn_messages_always_carry_reasoning() {
-        let msgs = vec![
-            Message::user("u"),
-            Message::assistant("", vec![ToolCall { id: "c1".into(), name: "bash".into(), arguments: "{}".into() }]),
-        ];
-        assert_eq!(wire_messages(&msgs)[1]["reasoning_content"], "");
-    }
 
     #[test]
     fn effort_cycles_through_every_level() {

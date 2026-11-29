@@ -75,9 +75,7 @@ pub fn account_id(jwt: &str) -> Option<String> {
     claims.get(JWT_CLAIM)?.get("chatgpt_account_id")?.as_str().filter(|s| !s.is_empty()).map(str::to_owned)
 }
 
-fn client() -> Result<reqwest::Client> {
-    reqwest::Client::builder().timeout(Duration::from_secs(30)).build().context("building HTTP client")
-}
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Reads a token endpoint reply; `previous_refresh` is kept when a refresh does not rotate it.
 async fn token_reply(resp: reqwest::Response, what: &str, previous_refresh: Option<&str>) -> Result<Token> {
@@ -102,8 +100,9 @@ async fn exchange(code: &str, verifier: &str, redirect_uri: &str) -> Result<Toke
         ("code_verifier", verifier),
         ("redirect_uri", redirect_uri),
     ]);
-    let resp = client()?
+    let resp = crate::http::shared_client()?
         .post(format!("{AUTH_BASE}/oauth/token"))
+        .timeout(REQUEST_TIMEOUT)
         .header("content-type", "application/x-www-form-urlencoded")
         .body(body)
         .send()
@@ -115,8 +114,9 @@ async fn exchange(code: &str, verifier: &str, redirect_uri: &str) -> Result<Toke
 /// Trades the refresh token for a new access token.
 pub async fn refresh(token: &Token) -> Result<Token> {
     let body = form(&[("grant_type", "refresh_token"), ("refresh_token", &token.refresh), ("client_id", CLIENT_ID)]);
-    let resp = client()?
+    let resp = crate::http::shared_client()?
         .post(format!("{AUTH_BASE}/oauth/token"))
+        .timeout(REQUEST_TIMEOUT)
         .header("content-type", "application/x-www-form-urlencoded")
         .body(body)
         .send()
@@ -254,9 +254,10 @@ pub async fn login_browser() -> Result<Token> {
 
 /// Device-code login: shows a code to enter at auth.openai.com, then polls until it is approved.
 pub async fn login_device() -> Result<Token> {
-    let http = client()?;
+    let http = crate::http::shared_client()?;
     let resp = http
         .post(format!("{AUTH_BASE}/api/accounts/deviceauth/usercode"))
+        .timeout(REQUEST_TIMEOUT)
         .json(&json!({"client_id": CLIENT_ID}))
         .send()
         .await
@@ -286,6 +287,7 @@ pub async fn login_device() -> Result<Token> {
         }
         let resp = http
             .post(format!("{AUTH_BASE}/api/accounts/deviceauth/token"))
+            .timeout(REQUEST_TIMEOUT)
             .json(&json!({"device_auth_id": device_id, "user_code": user_code}))
             .send()
             .await

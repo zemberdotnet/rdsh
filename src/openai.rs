@@ -3,18 +3,72 @@
 //! takes the same request shape plus account headers. Requests are `store: false`, so the
 //! encrypted reasoning of the current turn is sent back with each follow-up.
 
-use std::time::Duration;
+use std::{
+    sync::atomic::{AtomicBool, Ordering},
+    time::Duration,
+};
 
 use anyhow::{Context, Result, anyhow, bail};
-use futures_util::StreamExt;
+use reqwest::{StatusCode, header::HeaderMap};
 use serde_json::{Value, json};
 
 use crate::{
     auth::{self, OpenAiAuth},
     chatgpt,
     config::Config,
+    http::{self, RequestPolicy, RetryDecision},
     llm::{BoxFuture, Completion, Delta, DeltaSink, Effort, Message, Provider, Request, ToolCall, ToolSpec, Usage},
+    providers,
+    sse::{self, SseFramer},
 };
+
+/// Retry policy for OpenAI Responses API and ChatGPT Codex backend:
+/// - 401 on a ChatGPT subscription (when not yet refreshed) -> [`RetryDecision::RefreshAndRetry`]
+/// - 429 containing `"usage_limit"` or `"usage limit"` -> [`RetryDecision::Abort`]
+/// - Other 429 / 5xx -> [`RetryDecision::Retry`] honoring `Retry-After`
+/// - Everything else -> [`RetryDecision::Abort`]
+pub struct OpenAiPolicy {
+    is_chatgpt: AtomicBool,
+    refreshed: AtomicBool,
+}
+
+impl OpenAiPolicy {
+    pub fn new(is_chatgpt: bool) -> Self {
+        Self {
+            is_chatgpt: AtomicBool::new(is_chatgpt),
+            refreshed: AtomicBool::new(false),
+        }
+    }
+
+    pub fn set_chatgpt(&self, is_chatgpt: bool) {
+        self.is_chatgpt.store(is_chatgpt, Ordering::Relaxed);
+    }
+}
+
+impl RequestPolicy for OpenAiPolicy {
+    fn http_error(&self, status: StatusCode, body: &str) -> anyhow::Error {
+        anyhow!("OpenAI error {status}: {}", body.trim())
+    }
+
+    fn classify_response(&self, status: StatusCode, headers: &HeaderMap, body: &str) -> RetryDecision {
+        if status == StatusCode::UNAUTHORIZED
+            && self.is_chatgpt.load(Ordering::Relaxed)
+            && !self.refreshed.swap(true, Ordering::Relaxed)
+        {
+            return RetryDecision::RefreshAndRetry;
+        }
+        // A spent subscription allowance will not come back within the retries.
+        let usage_limit =
+            status == StatusCode::TOO_MANY_REQUESTS && (body.contains("usage_limit") || body.contains("usage limit"));
+        if usage_limit {
+            return RetryDecision::Abort(self.http_error(status, body));
+        }
+        if status == StatusCode::TOO_MANY_REQUESTS || status.is_server_error() {
+            return RetryDecision::Retry { after: http::retry_after(headers) };
+        }
+        RetryDecision::Abort(self.http_error(status, body))
+    }
+}
 
 pub struct OpenAi {
     client: reqwest::Client,
@@ -40,12 +94,8 @@ struct Endpoint {
 
 impl OpenAi {
     pub fn new(cfg: &Config, model: String) -> Result<Self> {
-        let client = reqwest::Client::builder()
-            .connect_timeout(Duration::from_secs(30))
-            .build()
-            .context("building HTTP client")?;
         Ok(Self {
-            client,
+            client: http::shared_client()?,
             api_base: cfg.openai_base_url.trim_end_matches('/').to_owned(),
             chatgpt_base: cfg.chatgpt_base_url.trim_end_matches('/').to_owned(),
             auth: tokio::sync::Mutex::new(cfg.openai.clone()),
@@ -99,39 +149,36 @@ impl OpenAi {
     }
 
     async fn send(&self, body: &Value, cache_key: Option<&str>) -> Result<reqwest::Response> {
-        let mut attempt = 0;
-        let mut refreshed = false;
-        loop {
-            let ep = self.endpoint(false).await?;
-            let mut rb = self.client.post(&ep.url).bearer_auth(&ep.bearer).header("accept", "text/event-stream").json(body);
-            if let Some(account) = &ep.account_id {
-                rb = rb.header("chatgpt-account-id", account).header("OpenAI-Beta", "responses=experimental").header("originator", chatgpt::ORIGINATOR);
-                if let Some(k) = cache_key {
-                    rb = rb.header("session-id", k);
-                }
-            }
-            match rb.send().await {
-                Ok(resp) if resp.status().is_success() => return Ok(resp),
-                Ok(resp) => {
-                    let status = resp.status();
-                    let text = resp.text().await.unwrap_or_default();
-                    if status.as_u16() == 401 && ep.account_id.is_some() && !refreshed {
-                        refreshed = true;
-                        self.endpoint(true).await?;
-                        continue;
-                    }
-                    // A spent subscription allowance will not come back within the retries.
-                    let limit = text.contains("usage_limit") || text.contains("usage limit");
-                    if !(status.as_u16() == 429 || status.is_server_error()) || limit || attempt >= self.max_retries {
-                        bail!("OpenAI error {status}: {}", text.trim());
+        let policy = OpenAiPolicy::new(false);
+        http::execute_with_refresh(
+            &policy,
+            self.max_retries,
+            || async {
+                let ep = self.endpoint(false).await?;
+                policy.set_chatgpt(ep.account_id.is_some());
+                let mut rb = self
+                    .client
+                    .post(&ep.url)
+                    .bearer_auth(&ep.bearer)
+                    .header("accept", "text/event-stream")
+                    .json(body);
+                if let Some(account) = &ep.account_id {
+                    rb = rb
+                        .header("chatgpt-account-id", account)
+                        .header("OpenAI-Beta", "responses=experimental")
+                        .header("originator", chatgpt::ORIGINATOR);
+                    if let Some(k) = cache_key {
+                        rb = rb.header("session-id", k);
                     }
                 }
-                Err(e) if (e.is_connect() || e.is_timeout()) && attempt < self.max_retries => {}
-                Err(e) => return Err(anyhow!(e).context("request failed")),
-            }
-            attempt += 1;
-            tokio::time::sleep(Duration::from_millis(500 * 2u64.pow(attempt))).await;
-        }
+                Ok(rb)
+            },
+            || async {
+                self.endpoint(true).await?;
+                Ok(())
+            },
+        )
+        .await
     }
 }
 
@@ -144,17 +191,8 @@ impl Provider for OpenAi {
         Box::pin(async move {
             let body = request_body(&req, req.model.unwrap_or(&self.model));
             let resp = self.send(&body, req.cache_key).await?;
-            let mut stream = resp.bytes_stream();
             let mut acc = Accumulator::default();
-            while !acc.done {
-                let next = tokio::time::timeout(self.idle_timeout, stream.next())
-                    .await
-                    .map_err(|_| anyhow!("model stream idle for {}s", self.idle_timeout.as_secs()))?;
-                match next {
-                    Some(chunk) => acc.feed(&chunk.context("reading model stream")?, on_delta)?,
-                    None => break,
-                }
-            }
+            sse::read_response(resp, self.idle_timeout, |data| acc.handle_data(data, on_delta)).await?;
             acc.finish()
         })
     }
@@ -163,18 +201,7 @@ impl Provider for OpenAi {
 /// OpenAI's reasoning effort for `effort` on `model`. Some models cannot turn reasoning off and
 /// take their lowest level instead; the newest ones have `max` above `xhigh`.
 pub fn effort_level(model: &str, effort: Effort) -> &'static str {
-    const NO_REASONING: [&str; 12] = [
-        "gpt-5.1", "gpt-5.2", "gpt-5.3-codex", "gpt-5.4", "gpt-5.4-mini", "gpt-5.4-nano", "gpt-5.5",
-        "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "gpt-6-sol", "gpt-6-luna",
-    ];
-    match effort {
-        Effort::Off if NO_REASONING.contains(&model) => "none",
-        Effort::Off | Effort::Low => "low",
-        Effort::High => "high",
-        Effort::Max if model.contains("gpt-5.6") || model.contains("gpt-6") => "max",
-        Effort::Max if ["gpt-5.2", "gpt-5.3", "gpt-5.4", "gpt-5.5"].iter().any(|v| model.contains(v)) => "xhigh",
-        Effort::Max => "high",
-    }
+    providers::openai_effort(model, effort)
 }
 
 /// The Responses request for `req`.
@@ -255,7 +282,7 @@ pub fn wire_input(messages: &[Message]) -> Vec<Value> {
 /// Incremental parser for Responses server-sent events.
 #[derive(Default)]
 pub struct Accumulator {
-    buf: Vec<u8>,
+    framer: SseFramer,
     content: String,
     reasoning: String,
     calls: Vec<ToolCall>,
@@ -268,15 +295,25 @@ pub struct Accumulator {
 
 impl Accumulator {
     pub fn feed(&mut self, chunk: &[u8], on_delta: DeltaSink<'_>) -> Result<()> {
-        self.buf.extend_from_slice(chunk);
-        while let Some(pos) = self.buf.iter().position(|&b| b == b'\n') {
-            let line: Vec<u8> = self.buf.drain(..=pos).collect();
-            let line = String::from_utf8_lossy(&line);
-            if let Some(data) = line.trim_end_matches(['\r', '\n']).strip_prefix("data:") {
-                self.event(data.trim(), on_delta)?;
-            }
-        }
+        let mut framer = std::mem::take(&mut self.framer);
+        let res = framer.feed(chunk, |data| self.handle_data(data, on_delta));
+        self.framer = framer;
+        res?;
         Ok(())
+    }
+
+    pub fn flush(&mut self, on_delta: DeltaSink<'_>) -> Result<()> {
+        let mut framer = std::mem::take(&mut self.framer);
+        let res = framer.finish(|data| self.handle_data(data, on_delta));
+        self.framer = framer;
+        res?;
+        Ok(())
+    }
+
+    /// Processes a single framed SSE `data:` payload. Returns `Ok(true)` when the response is done.
+    pub fn handle_data(&mut self, data: &str, on_delta: DeltaSink<'_>) -> Result<bool> {
+        self.event(data, on_delta)?;
+        Ok(self.done)
     }
 
     fn event(&mut self, data: &str, on_delta: DeltaSink<'_>) -> Result<()> {
@@ -385,6 +422,8 @@ impl Accumulator {
 mod tests {
     use std::sync::Mutex;
 
+    use reqwest::header::HeaderValue;
+
     use super::*;
 
     #[test]
@@ -474,5 +513,48 @@ mod tests {
         let mut acc = Accumulator::default();
         acc.feed(b"data: {\"type\":\"response.output_text.delta\",\"delta\":\"x\"}\n", &sink).unwrap();
         assert!(acc.finish().is_err());
+    }
+
+    #[test]
+    fn openai_policy_handles_refresh_usage_limit_and_retries() {
+        // ChatGPT subscription: first 401 refreshes, second 401 aborts.
+        let sub = OpenAiPolicy::new(true);
+        assert!(matches!(
+            sub.classify_response(StatusCode::UNAUTHORIZED, &HeaderMap::new(), "expired"),
+            RetryDecision::RefreshAndRetry
+        ));
+        assert!(matches!(
+            sub.classify_response(StatusCode::UNAUTHORIZED, &HeaderMap::new(), "expired again"),
+            RetryDecision::Abort(_)
+        ));
+
+        // API key: 401 aborts immediately (no refresh).
+        let api = OpenAiPolicy::new(false);
+        assert!(matches!(
+            api.classify_response(StatusCode::UNAUTHORIZED, &HeaderMap::new(), "invalid key"),
+            RetryDecision::Abort(_)
+        ));
+
+        // 429 with usage_limit or "usage limit" aborts without retry.
+        assert!(matches!(
+            api.classify_response(StatusCode::TOO_MANY_REQUESTS, &HeaderMap::new(), r#"{"error":"usage_limit_reached"}"#),
+            RetryDecision::Abort(_)
+        ));
+        assert!(matches!(
+            api.classify_response(StatusCode::TOO_MANY_REQUESTS, &HeaderMap::new(), "You hit your usage limit"),
+            RetryDecision::Abort(_)
+        ));
+
+        // Regular 429 / 5xx retries honoring Retry-After.
+        let mut h = HeaderMap::new();
+        h.insert("retry-after", HeaderValue::from_static("2"));
+        assert!(matches!(
+            api.classify_response(StatusCode::TOO_MANY_REQUESTS, &h, "rate limited"),
+            RetryDecision::Retry { after: Some(d) } if d == Duration::from_secs(2)
+        ));
+        assert!(matches!(
+            api.classify_response(StatusCode::INTERNAL_SERVER_ERROR, &HeaderMap::new(), "oops"),
+            RetryDecision::Retry { after: None }
+        ));
     }
 }

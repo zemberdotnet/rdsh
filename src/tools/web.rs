@@ -23,7 +23,7 @@ pub struct Kagi {
 impl Kagi {
     /// @param base_url API root without a trailing slash (`DEFAULT_BASE_URL` in production).
     pub fn new(api_key: String, base_url: String) -> anyhow::Result<Arc<Self>> {
-        let client = reqwest::Client::builder().connect_timeout(Duration::from_secs(5)).build()?;
+        let client = crate::http::shared_client()?;
         Ok(Arc::new(Self { client, base_url: base_url.trim_end_matches('/').to_owned(), api_key }))
     }
 

@@ -71,9 +71,12 @@ pub struct Config {
     pub decision_api_key: Option<String>,
     #[serde(skip)]
     pub decision_key_source: Option<KeySource>,
-    /// API key from `DEEPSEEK_API_KEY`; never read from the config file.
+    /// API key from `DEEPSEEK_API_KEY` or `rdsh login deepseek`; never read from the config file.
     #[serde(skip)]
     pub api_key: Option<String>,
+    /// `api_key` came from `DEEPSEEK_API_KEY` (or `.env`); never reloaded from disk.
+    #[serde(skip)]
+    pub api_key_from_env: bool,
     /// OpenAI login from `OPENAI_API_KEY` or `rdsh login chatgpt|openai`; never read from the
     /// config file.
     #[serde(skip)]
@@ -121,7 +124,7 @@ impl HostConfig {
 impl Default for Config {
     fn default() -> Self {
         Self {
-            model: crate::providers::DEEPSEEK_DEFAULT_MODEL.into(),
+            model: crate::providers::ProviderKind::DeepSeek.default_model().into(),
             models: Vec::new(),
             effort: Effort::High,
             base_url: "https://api.deepseek.com".into(),
@@ -147,6 +150,7 @@ impl Default for Config {
             decision_api_key: None,
             decision_key_source: None,
             api_key: None,
+            api_key_from_env: false,
             openai: None,
             openai_from_env: false,
             kagi_api_key: None,
@@ -199,9 +203,12 @@ impl Config {
         cfg.kagi_api_key = var("KAGI_API_KEY");
         cfg.kagi_base_url = var("KAGI_BASE_URL");
         let creds = crate::auth::load()?;
-        cfg.api_key = var("DEEPSEEK_API_KEY").or(creds.deepseek_api_key.clone());
-        cfg.openai_from_env = var("OPENAI_API_KEY").is_some();
-        cfg.openai = match var("OPENAI_API_KEY") {
+        let env_deepseek = var("DEEPSEEK_API_KEY");
+        cfg.api_key_from_env = env_deepseek.is_some();
+        cfg.api_key = env_deepseek.or(creds.deepseek_api_key.clone());
+        let env_openai = var("OPENAI_API_KEY");
+        cfg.openai_from_env = env_openai.is_some();
+        cfg.openai = match env_openai {
             Some(key) => Some(OpenAiAuth::ApiKey { key }),
             None => creds.openai.clone(),
         };
@@ -214,28 +221,23 @@ impl Config {
     /// its provider still has credentials, else whichever provider does) and fills an unset
     /// `models` list from the providers logged into.
     fn resolve_models(&mut self, last_login: Option<&str>, explicit: bool) {
-        let openai = |m: &str| crate::providers::is_openai(m) || self.openai_models.iter().any(|o| o == m);
-        let usable = |m: &str| if openai(m) { self.openai.is_some() } else { self.api_key.is_some() };
+        let has_deepseek = self.api_key.is_some();
+        let has_openai = self.openai.is_some();
         if !explicit {
-            self.model = match last_login.filter(|m| usable(m)) {
-                Some(m) => m.to_owned(),
-                None if self.api_key.is_none() && self.openai.is_some() => crate::providers::OPENAI_DEFAULT_MODEL.to_owned(),
-                None => crate::providers::DEEPSEEK_DEFAULT_MODEL.to_owned(),
-            };
+            self.model = crate::providers::resolve_default_model(
+                has_deepseek,
+                has_openai,
+                last_login,
+                &self.openai_models,
+            );
         }
         if self.models.is_empty() {
-            let mut models: Vec<String> = Vec::new();
-            if self.api_key.is_some() || self.openai.is_none() {
-                models.extend(crate::providers::DEEPSEEK_MODELS.map(String::from));
-            }
-            if self.openai.is_some() {
-                models.extend(crate::providers::OPENAI_MODELS.map(String::from));
-                models.extend(self.openai_models.iter().cloned());
-            }
-            if !models.contains(&self.model) {
-                models.insert(0, self.model.clone());
-            }
-            self.models = models;
+            self.models = crate::providers::resolve_model_list(
+                has_deepseek,
+                has_openai,
+                &self.model,
+                &self.openai_models,
+            );
         }
     }
 

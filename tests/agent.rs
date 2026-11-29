@@ -224,7 +224,7 @@ async fn runtime_context_is_sent_once_until_it_changes() {
     let Message::System { content } = &agent.history()[0] else { panic!() };
     assert!(!content.contains(&dir.path().display().to_string()));
     // The context precedes the first user message on the wire, as a user-role message.
-    let wire = rdsh::llm::wire_messages(&provider.requests()[0]);
+    let wire = rdsh::deepseek::wire_messages(&provider.requests()[0]);
     assert_eq!(wire[1]["role"], "user");
     assert!(wire[1]["content"].as_str().unwrap().starts_with("Current runtime context."));
 }

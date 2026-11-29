@@ -9,11 +9,15 @@ use std::{
     time::Duration,
 };
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
 use serde::{Deserialize, Serialize};
 
-use crate::{chatgpt, config::{Config, config_dir}};
+use crate::{
+    chatgpt,
+    config::{Config, config_dir},
+    providers::ProviderKind,
+};
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Credentials {
@@ -93,12 +97,13 @@ pub fn logout(provider: Option<&str>) -> Result<bool> {
         };
     };
     let mut c = load()?;
-    let removed = match p {
-        "deepseek" => c.deepseek_api_key.take().is_some(),
-        "openai" | "chatgpt" => c.openai.take().is_some(),
-        other => bail!("unknown provider {other:?}: use deepseek, openai or chatgpt"),
+    let kind = ProviderKind::from_login_name(p)
+        .ok_or_else(|| anyhow!("unknown provider {p:?}: use deepseek, openai or chatgpt"))?;
+    let removed = match kind {
+        ProviderKind::DeepSeek => c.deepseek_api_key.take().is_some(),
+        ProviderKind::OpenAi => c.openai.take().is_some(),
     };
-    if c.default_model.as_deref().is_some_and(|m| crate::providers::is_openai(m) == (p != "deepseek")) {
+    if c.default_model.as_deref().is_some_and(|m| ProviderKind::for_model(m, &[]) == kind) {
         c.default_model = None;
     }
     if removed {
@@ -147,9 +152,15 @@ fn read_secret(prompt: &str) -> Result<String> {
 
 /// Checks a key with `GET {base_url}/models`.
 async fn verify(base_url: &str, key: &str) -> Result<()> {
-    let client = reqwest::Client::builder().timeout(Duration::from_secs(20)).build()?;
+    let client = crate::http::shared_client()?;
     let url = format!("{}/models", base_url.trim_end_matches('/'));
-    let resp = client.get(&url).bearer_auth(key).send().await.with_context(|| format!("contacting {url}"))?;
+    let resp = client
+        .get(&url)
+        .bearer_auth(key)
+        .timeout(Duration::from_secs(20))
+        .send()
+        .await
+        .with_context(|| format!("contacting {url}"))?;
     let status = resp.status();
     if status.as_u16() == 401 || status.as_u16() == 403 {
         bail!("the API rejected this key ({status})");
@@ -212,12 +223,12 @@ pub async fn login(cfg: &Config, provider: Option<&str>, device: bool) -> Result
     let (path, model) = match provider {
         "deepseek" => {
             let key = read_key("DEEPSEEK_API_KEY", "https://platform.deepseek.com/api_keys", "DeepSeek", &cfg.base_url).await?;
-            let model = crate::providers::DEEPSEEK_DEFAULT_MODEL;
+            let model = ProviderKind::DeepSeek.default_model();
             (update(|c| (c.deepseek_api_key, c.default_model) = (Some(key), Some(model.into())))?, model)
         }
         "openai" => {
             let key = read_key("OPENAI_API_KEY", "https://platform.openai.com/api-keys", "OpenAI", &cfg.openai_base_url).await?;
-            let model = crate::providers::OPENAI_DEFAULT_MODEL;
+            let model = ProviderKind::OpenAi.default_model();
             (update(|c| (c.openai, c.default_model) = (Some(OpenAiAuth::ApiKey { key }), Some(model.into())))?, model)
         }
         "chatgpt" => {
@@ -225,7 +236,7 @@ pub async fn login(cfg: &Config, provider: Option<&str>, device: bool) -> Result
                 eprintln!("note: OPENAI_API_KEY is set in the environment and takes precedence over this login");
             }
             let token = if device { chatgpt::login_device().await? } else { chatgpt::login_browser().await? };
-            let model = crate::providers::OPENAI_DEFAULT_MODEL;
+            let model = ProviderKind::OpenAi.default_model();
             (update(|c| (c.openai, c.default_model) = (Some(OpenAiAuth::Chatgpt(token)), Some(model.into())))?, model)
         }
         other => bail!("unknown provider {other:?}: use deepseek, chatgpt or openai"),
