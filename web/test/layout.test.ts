@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { layout, markdown, segText, table, wrap } from "../src/layout.ts";
+import { layout, markdown, segText, table, wrap, type Seg } from "../src/layout.ts";
 import { SessionView } from "../src/session.ts";
 
-const texts = (lines: { segs: [string, string][] }[]) => lines.map((l) => segText(l.segs));
+const texts = (lines: { segs: Seg[] }[]) => lines.map((l) => segText(l.segs));
 
 test("wrap breaks at words, hangs the indent, and splits long words", () => {
   assert.deepEqual(texts(wrap([["the quick brown fox jumps", ""]], 10)), ["the quick", "brown fox", "jumps"]);

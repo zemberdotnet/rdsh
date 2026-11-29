@@ -74,9 +74,6 @@ export interface PathLinks {
   epoch: number;
 }
 
-/** Set by `layout` for the duration of one call. */
-let paths: PathLinks | null = null;
-
 /** A path, then up to two `:N` parts (`src/a.rs:12:5`). */
 const PATH = /[~\w./@+\-]+(?::\d+){0,2}/g;
 
@@ -102,18 +99,18 @@ export function parseFileHref(href: string): { path: string; line?: number } | n
 }
 
 /** A path-like markdown link target that is a file on the host. */
-function fileTarget(dest: string): string | undefined {
+function fileTarget(dest: string, links?: PathLinks): string | undefined {
   const [p, line] = splitLine(dest);
-  const abs = paths && pathLike(p) ? paths.lookup(p) : null;
+  const abs = links && pathLike(p) ? links.lookup(p) : null;
   return abs ? fileHref(abs, line) : undefined;
 }
 
 /** Inline markdown: `code`, **bold**, *italic*, [links](url), and bare HTTP(S) URLs. */
-export function inline(text: string, base = ""): Seg[] {
-  return linkedText(text, base, INLINE);
+export function inline(text: string, base = "", links?: PathLinks): Seg[] {
+  return linkedText(text, base, INLINE, links);
 }
 
-function linkedText(text: string, base = "", pattern = BARE_URL): Seg[] {
+function linkedText(text: string, base = "", pattern = BARE_URL, links?: PathLinks): Seg[] {
   const out: Seg[] = [];
   let last = 0;
   const add = (t: string, href?: string) => {
@@ -121,12 +118,12 @@ function linkedText(text: string, base = "", pattern = BARE_URL): Seg[] {
   };
   // Plain text: link the paths the host confirmed are files.
   const plain = (t: string) => {
-    if (!paths) return add(t);
+    if (!links) return add(t);
     let at = 0;
     for (const m of t.matchAll(PATH)) {
       const raw = m[0].replace(/[.,:;]+$/, "");
       const [p, line] = splitLine(raw);
-      const abs = pathLike(p) ? paths.lookup(p) : null;
+      const abs = pathLike(p) ? links.lookup(p) : null;
       if (!abs) continue;
       add(t.slice(at, m.index));
       add(raw, fileHref(abs, line));
@@ -137,11 +134,11 @@ function linkedText(text: string, base = "", pattern = BARE_URL): Seg[] {
   for (const m of text.matchAll(pattern)) {
     const { code, bold, italic, label, angle, dest, auto, bare } = m.groups!;
     plain(text.slice(last, m.index));
-    if (code) out.push(...linkedText(code.slice(1, -1), `${base} ic`.trim()));
+    if (code) out.push(...linkedText(code.slice(1, -1), `${base} ic`.trim(), BARE_URL, links));
     // Bold and italic text can hold code and links (`**`path`**`): parse inside them too.
-    else if (bold) out.push(...inline(bold.slice(2, -2), `${base} b`.trim()));
-    else if (italic) out.push(...inline(italic.slice(1, -1), `${base} i`.trim()));
-    else if (label) add(label, webUrl(angle ?? dest) ?? fileTarget(angle ?? dest));
+    else if (bold) out.push(...inline(bold.slice(2, -2), `${base} b`.trim(), links));
+    else if (italic) out.push(...inline(italic.slice(1, -1), `${base} i`.trim(), links));
+    else if (label) add(label, webUrl(angle ?? dest) ?? fileTarget(angle ?? dest, links));
     else if (auto) {
       const href = webUrl(auto);
       add(href ? auto : m[0], href);
@@ -250,10 +247,10 @@ export function* chunkSegs(segs: Seg[], width: number): Generator<Seg[]> {
   if (row.length || !segs.length) yield row;
 }
 
-export function table(lines: string[], W: number): Line[] {
+export function table(lines: string[], W: number, links?: PathLinks): Line[] {
   const cells = lines
     .filter((l) => !/^\s*\|?\s*:?-{2,}/.test(l))
-    .map((l) => l.trim().replace(/^\||\|$/g, "").split("|").map((c) => inline(c.trim())));
+    .map((l) => l.trim().replace(/^\||\|$/g, "").split("|").map((c) => inline(c.trim(), "", links)));
   const n = Math.max(...cells.map((r) => r.length));
   const widths = Array.from({ length: n }, (_, i) => Math.max(1, ...cells.map((r) => (r[i] ? segText(r[i]).length : 0))));
   while (widths.reduce((a, b) => a + b, 0) + 3 * n + 1 > W && Math.max(...widths) > 4) widths[widths.indexOf(Math.max(...widths))]--;
@@ -288,7 +285,7 @@ const DEFAULT_DIAGRAM_ROWS = 18;
  * `// title: …` the caption). An open one shows a placeholder, animated when `streamSpin`
  * is supplied for a live response.
  */
-export function markdown(text: string, W: number, key = "", streamSpin?: number): Line[] {
+export function markdown(text: string, W: number, key = "", streamSpin?: number, links?: PathLinks): Line[] {
   const L = text.split("\n");
   const out: Line[] = [];
   let diagrams = 0;
@@ -326,12 +323,12 @@ export function markdown(text: string, W: number, key = "", streamSpin?: number)
     if (/^\s*\|/.test(l)) {
       const t: string[] = [];
       while (i < L.length && /^\s*\|/.test(L[i])) t.push(L[i++]);
-      out.push(...table(t, W));
+      out.push(...table(t, W, links));
       continue;
     }
     let m: RegExpMatchArray | null;
     if ((m = l.match(/^(#{1,6})\s+(.*)/))) {
-      out.push(...wrap(inline(m[2], `h${Math.min(m[1].length, 3)}`), W));
+      out.push(...wrap(inline(m[2], `h${Math.min(m[1].length, 3)}`, links), W));
       i++;
       continue;
     }
@@ -345,11 +342,11 @@ export function markdown(text: string, W: number, key = "", streamSpin?: number)
       const bullet = numbered ? `${m[2]} ` : "• ";
       let body = m[3];
       for (i++; i < L.length && /^\s{2,}\S/.test(L[i]) && !/^\s*([-*+]|\d+[.)])\s/.test(L[i]); i++) body += " " + L[i].trim();
-      out.push(...wrap(inline(body), W, m[1] + bullet, " ".repeat(m[1].length + bullet.length), numbered ? "aqua" : "orange"));
+      out.push(...wrap(inline(body, "", links), W, m[1] + bullet, " ".repeat(m[1].length + bullet.length), numbered ? "aqua" : "orange"));
       continue;
     }
     if ((m = l.match(/^>\s?(.*)/))) {
-      out.push(...wrap(inline(m[1], "fgdim i"), W, "▌ ", "▌ ", "dim"));
+      out.push(...wrap(inline(m[1], "fgdim i", links), W, "▌ ", "▌ ", "dim"));
       i++;
       continue;
     }
@@ -361,26 +358,32 @@ export function markdown(text: string, W: number, key = "", streamSpin?: number)
     }
     let para = l.trim();
     for (i++; i < L.length && L[i].trim() && !/^(\s*(```|~~~)|#{1,6}\s|\s*[-*+]\s|\s*\d+[.)]\s|\s*\||>)/.test(L[i]); i++) para += " " + L[i].trim();
-    out.push(...wrap(inline(para), W));
+    out.push(...wrap(inline(para, "", links), W));
   }
   while (out.length && !out[out.length - 1].segs.length && !out[out.length - 1].dia) out.pop();
   return out;
 }
 
-const cache = new WeakMap<Entry, { v: number; W: number; spin: number; epoch: number; lines: Line[] }>();
+const cache = new WeakMap<Entry, { v: number; W: number; spin: number; epoch: number; rows: Row[] }>();
 
-/** Rows of one entry (cached until the entry or the width changes), ending with a spacer. */
-export function entryLines(e: Entry, W: number, spin: number): Line[] {
-  const animating = e.tool?.status === "run" || (e.k === "assistant" && e.streaming);
-  const c = cache.get(e);
-  const epoch = paths?.epoch ?? 0;
-  if (c && c.v === e.v && c.W === W && c.epoch === epoch && (!animating || c.spin === spin)) return c.lines;
-  const lines = build(e, W, spin);
-  cache.set(e, { v: e.v, W, spin, epoch, lines });
-  return lines;
+/** True when an entry's rendered output changes with `spin`. */
+export function isEntryAnimating(e: Entry): boolean {
+  return e.tool?.status === "run" || (e.k === "assistant" && e.streaming && /(?:```|~~~)\s*d3\b/.test(e.text));
 }
 
-function build(e: Entry, W: number, spin: number): Line[] {
+/** Rows of one entry (cached with precomputed plain `text` until entry, width, or path epoch changes), ending with a spacer. */
+export function entryLines(e: Entry, W: number, spin: number, links?: PathLinks): Row[] {
+  const animating = isEntryAnimating(e);
+  const c = cache.get(e);
+  const epoch = links?.epoch ?? 0;
+  if (c && c.v === e.v && c.W === W && c.epoch === epoch && (!animating || c.spin === spin)) return c.rows;
+  const lines = build(e, W, spin, links);
+  const rows: Row[] = lines.map((l) => ({ ...l, g: l.g ?? ["  ", ""], e, text: segText(l.segs) }));
+  cache.set(e, { v: e.v, W, spin, epoch, rows });
+  return rows;
+}
+
+function build(e: Entry, W: number, spin: number, links?: PathLinks): Line[] {
   let out: Line[] = [];
   switch (e.k) {
     case "user":
@@ -388,7 +391,7 @@ function build(e: Entry, W: number, spin: number): Line[] {
         wrap([[l, ""]], W, "", "", "", "user").forEach((x, j) => out.push({ ...x, g: [i === 0 && j === 0 ? "› " : "  ", "ug user"] })));
       break;
     case "assistant":
-      out = markdown(e.text, W, String(e.id), e.streaming ? spin : undefined);
+      out = markdown(e.text, W, String(e.id), e.streaming ? spin : undefined, links);
       if (out[0]) out[0].g = ["● ", ""];
       break;
     case "reasoning": {
@@ -410,7 +413,7 @@ function build(e: Entry, W: number, spin: number): Line[] {
       const ls = t.output ? t.output.split("\n") : [];
       const shown = e.collapsed ? Math.min(COLLAPSED_OUTPUT, ls.length) : ls.length;
       const cls = t.status === "bad" ? "err" : "fgdim";
-      for (const l of ls.slice(0, shown)) for (const p of chunkSegs(linkedText(l, cls), Math.max(1, W - 2))) out.push({ g: ["│ ", "dim"], segs: p });
+      for (const l of ls.slice(0, shown)) for (const p of chunkSegs(linkedText(l, cls, BARE_URL, links), Math.max(1, W - 2))) out.push({ g: ["│ ", "dim"], segs: p });
       if (shown < ls.length) out.push({ g: ["│ ", "dim"], segs: [[`… +${ls.length - shown} lines (Tab to expand)`, "dim"]] });
       break;
     }
@@ -472,13 +475,9 @@ const COLLAPSED_EDIT = 12;
 /** All rows of a transcript, without the spacer after the last entry. */
 export function layout(entries: Entry[], W: number, spin: number, links?: PathLinks): Row[] {
   const rows: Row[] = [];
-  paths = links ?? null;
-  try {
-    for (const e of entries) {
-      for (const l of entryLines(e, W, spin)) rows.push({ ...l, g: l.g ?? ["  ", ""], e, text: segText(l.segs) });
-    }
-  } finally {
-    paths = null;
+  for (const e of entries) {
+    const ls = entryLines(e, W, spin, links);
+    for (let i = 0; i < ls.length; i++) rows.push(ls[i]);
   }
   if (rows.length) rows.pop();
   return rows;

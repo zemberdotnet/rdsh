@@ -1,25 +1,67 @@
-// Page state: hosts, sessions, the rail, modes. Handles messages from `rdsh web` (hub notices,
-// relayed) and turns user actions into requests.
+// Page state façade: coordinates hosts, sessions, overlay panes, modes, paths, and commands.
 
-import { composeMessage, label, type Anchor, type Comment } from "./comments.ts";
+import { dispatchCommand } from "./commands.ts";
+import { composeMessage, type Anchor } from "./comments.ts";
 import { FileView } from "./fileview.ts";
-import { layout, parseFileHref, splitLine, type Diagram, type PathLinks, type Row } from "./layout.ts";
-import { EFFORTS, millis, type Answer, type ClientMsg, type Effort, type HostSpec, type Notice, type Request, type ServerMsg, type SessionInfo, type Snapshot } from "./proto.ts";
-import { rail, type HostRail, type LiveSub, type RailRow } from "./rail.ts";
-import { SessionView, type Hooks } from "./session.ts";
+import { HostStore, type Host } from "./hosts.ts";
+import { isEntryAnimating, layout, parseFileHref, type Diagram, type Row } from "./layout.ts";
+import {
+  createCommentQueuePane,
+  createFilePane,
+  createListPane,
+  listRows,
+  PaneStack,
+  queueRows,
+  type CommentQueuePane,
+  type ListItem,
+  type ListPane,
+  type OverlayPane,
+} from "./panes.ts";
+import { PathCompleter, PathResolver } from "./paths.ts";
+import { browserPlatform, type Platform } from "./platform.ts";
+import {
+  EFFORTS,
+  millis,
+  type Answer,
+  type ClientMsg,
+  type Effort,
+  type Notice,
+  type Request,
+  type ServerMsg,
+  type Snapshot,
+} from "./proto.ts";
+import { rail, type RailRow } from "./rail.ts";
+import { SessionView, type Cursor, type Hooks } from "./session.ts";
 
-export type Mode = "normal" | "insert" | "command" | "search" | "visual" | "vline" | "diagram" | "form" | "comment";
+export type { Host, ListItem, ListPane, CommentQueuePane, OverlayPane, Platform };
+export { browserPlatform, PaneStack };
 
-export interface Host extends HostRail {
-  spec: HostSpec;
-  version: string | null;
-  open: Set<string>;
-}
+export type ModeKind = "normal" | "insert" | "command" | "search" | "visual" | "vline" | "diagram" | "form" | "comment";
+export type Mode = ModeKind;
 
-const key = (host: number, id: string) => `${host}\u0000${id}`;
+export type CommentTarget =
+  | { kind: "new"; anchor: Anchor }
+  | { kind: "edit"; index: number };
+
+/** Discriminated-union mode state: impossible overlapping fields are unrepresentable. */
+export type ModeState =
+  | { kind: "normal" }
+  | { kind: "insert" }
+  | { kind: "form" }
+  | { kind: "command"; text: string }
+  | { kind: "search"; text: string; forward: boolean }
+  | { kind: "visual"; anchor: { row: number; col: number } }
+  | { kind: "vline"; anchor: { row: number; col: number } }
+  | { kind: "diagram"; diagram: Diagram }
+  | { kind: "comment"; target: CommentTarget };
+
+const sessionKey = (host: number, id: string) => `${host}\u0000${id}`;
 
 export class App {
-  hosts: Host[] = [];
+  readonly hostStore = new HostStore();
+  readonly panes = new PaneStack();
+  readonly platform: Platform;
+
   cwd = "";
   models: string[] = [];
   effort: Effort = "high";
@@ -42,41 +84,109 @@ export class App {
   railRows: RailRow[] = [];
   railHidden = 0;
 
-  mode: Mode = "normal";
+  modeState: ModeState = { kind: "normal" };
   count: number | null = null;
   pending: string | null = null;
-  minibuf = "";
-  searchFwd = true;
+  /** Direction of `lastSearch` for `n`/`N` in normal mode. */
+  searchDir = true;
   lastSearch: string | null = null;
   flash: string | null = null;
   flashErr = false;
   spin = 0;
   help = false;
-  vAnchor: { row: number; col: number } | null = null;
-  diagram: Diagram | null = null;
   history: string[] = [];
   histPos: number | null = null;
 
-  /** Laid-out rows of the session on screen, and the width they were laid out for. */
+  /** Laid-out rows of the active pane, and the viewport metrics they were prepared for. */
   rows: Row[] = [];
   cols = 80;
+  visibleRows = 24;
 
   private out: (m: ClientMsg) => void;
   /** Called when something changed that needs drawing. */
   redraw: () => void;
   /** Reads and writes the prompt box (the DOM owns its text). */
   prompt: { get(): string; set(s: string): void };
+  private pathResolver = new PathResolver();
+  private pathCompleter = new PathCompleter();
+  private pendingFile: { host: number; cwd: string; line?: number } | null = null;
+  private pendingFiles: { host: number; cwd: string } | null = null;
+  /** Sessions left by opening a subagent from the chat; Ctrl-o (or q in the trace) returns. */
+  private back: SessionView[] = [];
+  /** Memoized transcript layout key to avoid rebuilding unchanged Row[] on 100ms ticks. */
+  private layoutCache: { view: SessionView; v: number; cols: number; epoch: number; spin: number; animating: boolean; rows: Row[] } | null = null;
 
-  constructor(out: (m: ClientMsg) => void, redraw: () => void, prompt: { get(): string; set(s: string): void }) {
+  constructor(
+    out: (m: ClientMsg) => void,
+    redraw: () => void,
+    prompt: { get(): string; set(s: string): void },
+    platform: Partial<Platform> = {},
+  ) {
     this.out = out;
     this.redraw = redraw;
     this.prompt = prompt;
+    this.platform = browserPlatform(platform);
+  }
+
+  // ------------------------------------------------------------------ accessors
+
+  get hosts(): Host[] { return this.hostStore.list; }
+  set hosts(list: Host[]) { this.hostStore.list = list; }
+
+  get mode(): ModeKind { return this.modeState.kind; }
+
+  get file(): FileView | null {
+    const p = this.panes.top();
+    return p?.kind === "file" ? p.view : null;
+  }
+
+  get listView(): ListPane | null {
+    const p = this.panes.top();
+    return p?.kind === "list" ? p : null;
+  }
+
+  get queueView(): CommentQueuePane | null {
+    const p = this.panes.top();
+    return p?.kind === "queue" ? p : null;
+  }
+
+  get openUrl(): Platform["openUrl"] { return this.platform.openUrl; }
+  set openUrl(fn: Platform["openUrl"]) { this.platform.openUrl = fn; }
+
+  get choosePath(): Platform["choosePath"] { return this.platform.choosePath; }
+  set choosePath(fn: Platform["choosePath"]) { this.platform.choosePath = fn; }
+
+  get diagramErrors(): Platform["diagramErrors"] { return this.platform.diagramErrors; }
+  set diagramErrors(fn: Platform["diagramErrors"]) { this.platform.diagramErrors = fn; }
+
+  // ------------------------------------------------------------------ mode transitions
+
+  enterNormal() { this.modeState = { kind: "normal" }; }
+  enterInsert() { this.modeState = { kind: "insert" }; }
+  enterForm() { this.modeState = { kind: "form" }; }
+  enterCommand() { this.modeState = { kind: "command", text: "" }; }
+  enterSearch(forward: boolean) {
+    this.searchDir = forward;
+    this.modeState = { kind: "search", text: "", forward };
+  }
+  enterVisual(linewise: boolean, anchor: { row: number; col: number }) {
+    this.modeState = { kind: linewise ? "vline" : "visual", anchor };
+  }
+  switchVisual(linewise: boolean) {
+    if (this.modeState.kind === "visual" || this.modeState.kind === "vline") {
+      this.modeState = { kind: linewise ? "vline" : "visual", anchor: this.modeState.anchor };
+    }
+  }
+  enterDiagram(diagram: Diagram) { this.modeState = { kind: "diagram", diagram }; }
+  setMinibuf(text: string) {
+    if (this.modeState.kind === "command") this.modeState = { kind: "command", text };
+    else if (this.modeState.kind === "search") this.modeState = { kind: "search", text, forward: this.modeState.forward };
   }
 
   // ------------------------------------------------------------------ requests
 
-  request(host: number, request: Request) {
-    const h = this.hosts[host];
+  request(host: number, request: Request): boolean {
+    const h = this.hostStore.get(host);
     if (!h || !h.connected || !this.connected) {
       this.setFlash(`not connected to ${h?.name ?? "that host"}`, true);
       return false;
@@ -90,19 +200,24 @@ export class App {
     this.flashErr = err;
   }
 
+  copyText(text: string, what: string) {
+    this.platform.copy(text).then(
+      () => this.setFlash(`copied ${what}`),
+      () => this.setFlash("the browser refused the clipboard", true),
+    ).finally(() => this.redraw());
+  }
+
   hooks(host: number): Hooks {
     return {
-      subStarted: (id, parent, title) => {
-        this.hosts[host]?.live.set(id, { parent, title, state: "running", finished: null });
-      },
-      subState: (id, state) => {
-        const s = this.hosts[host]?.live.get(id);
-        if (s && s.state !== state) {
-          s.state = state;
-          s.finished = Date.now();
-        }
-      },
+      subStarted: (id, parent, title) => this.hostStore.subStarted(host, id, parent, title),
+      subState: (id, state) => this.hostStore.subState(host, id, state),
     };
+  }
+
+  onSocketClosed() {
+    this.connected = false;
+    this.hostStore.disconnectAll();
+    this.clearQueues();
   }
 
   // ------------------------------------------------------------------ server messages
@@ -118,39 +233,37 @@ export class App {
         this.models = m.models;
         if (!reconnect) this.effort = m.effort;
         this.clearQueues();
-        this.hosts = m.hosts.map((spec) => this.newHost(spec));
+        this.hostStore.reset(m.hosts, this.cwd);
         this.views.clear();
         this.previews.clear();
         this.previewRequested.clear();
+        this.layoutCache = null;
         // Back to the session on screen (after a reconnect) or the one in the URL; else a new one.
-        const want = was ?? parseHash();
-        const host = want ? this.hosts.findIndex((h) => h.name === want.host) : -1;
+        const want = was ?? parseHash(this.platform.readHash());
+        const host = want?.host ? this.hostStore.findByName(want.host) : -1;
         if (want && host >= 0) {
           this.pendingOpen = { host, id: want.id };
-          this.queueOpen(host, want.id, !!(want as { readOnly?: boolean }).readOnly);
+          this.hostStore.queueOpen(host, want.id, !!want.readOnly);
         } else {
           this.pendingOpen = { host: 0, id: null };
-          this.queueNew(0);
+          this.hostStore.queueNew(0, this.cwd);
         }
         if (reconnect) this.setFlash("reconnected");
         break;
       }
       case "host_added": {
-        const i = this.hosts.length;
-        this.hosts.push(this.newHost(m.host));
+        const i = this.hostStore.add(m.host, this.cwd);
         this.setFlash(`added ${m.host.name} — starting a session…`);
         this.pendingOpen = { host: i, id: null };
-        this.queueNew(i);
+        this.hostStore.queueNew(i, this.cwd);
         break;
       }
       case "notice":
         this.onNotice(m.host, m.notice);
         break;
       case "disconnected": {
-        const h = this.hosts[m.host];
+        const h = this.hostStore.onDisconnected(m.host);
         if (!h) break;
-        h.connected = false;
-        h.running.clear();
         for (const v of this.views.values()) if (v.host === m.host) v.running = false;
         this.clearQueues(m.host);
         this.setFlash(m.reason ? `${h.name}: ${m.reason}` : `lost the connection to ${h.name} — reconnecting…`, true);
@@ -172,47 +285,25 @@ export class App {
     }
   }
 
-  private newHost(spec: HostSpec): Host {
-    return {
-      spec, name: spec.name, connected: false, version: null, recorded: [], open: new Set(), running: new Set(), live: new Map<string, LiveSub>(),
-      filter: spec.dir ?? (spec.local ? this.cwd : null),
-    };
-  }
-
-  /** Requests made before the host's connection is up wait for its `hello`. */
-  private queued: { host: number; req: Request }[] = [];
-  private queueNew(host: number) {
-    this.queued.push({ host, req: { type: "new", cwd: this.newSessionDir(host) } });
-  }
-  private queueOpen(host: number, id: string, readOnly: boolean) {
-    this.queued.push({ host, req: readOnly ? { type: "read_trace", session_id: id } : { type: "open", session_id: id } });
-  }
-
   newSessionDir(host: number): string | null {
-    const h = this.hosts[host];
-    return h?.spec.dir ?? (h?.spec.local ? this.cwd : null);
+    return this.hostStore.newSessionDir(host, this.cwd);
   }
 
   onNotice(host: number, n: Notice) {
-    const h = this.hosts[host];
+    const h = this.hostStore.get(host);
     if (!h) return;
     switch (n.type) {
       case "hello": {
-        // A hello from a host seen before is a reconnect (its hub restarted): reopen its
-        // sessions so they keep updating.
-        const reconnected = h.version !== null && !h.connected;
-        h.version = n.version;
-        h.connected = true;
+        const res = this.hostStore.onHello(host, n.version);
+        if (!res) break;
         this.request(host, { type: "watch_queue" });
-        if (reconnected) {
+        if (res.reconnected) {
           for (const v of this.views.values()) {
             if (v.host === host && !v.readOnly && v.id) this.request(host, { type: "open", session_id: v.id });
           }
-          this.setFlash(`reconnected to ${h.name}`);
+          this.setFlash(`reconnected to ${res.host.name}`);
         }
-        const waiting = this.queued.filter((q) => q.host === host);
-        this.queued = this.queued.filter((q) => q.host !== host);
-        for (const q of waiting) this.request(host, q.req);
+        for (const req of res.waiting) this.request(host, req);
         break;
       }
       case "restarting":
@@ -224,60 +315,76 @@ export class App {
           const [hh, id] = k.split("\u0000");
           if (Number(hh) === host && modified.get(id) !== p.modified) this.previews.delete(k);
         }
-        h.recorded = n.recorded;
-        h.open = new Set(n.open);
-        h.running = new Set(n.running);
+        this.hostStore.updateSessions(host, n.recorded, n.open, n.running);
         break;
       }
       case "opened":
         this.install(host, n.snapshot, this.claims(host, n.snapshot.session_id), false);
         break;
       case "trace": {
-        this.previewRequested.delete(key(host, n.session_id));
-        const snap: Snapshot = { session_id: n.session_id, model: "trace", cwd: n.cwd, history: n.history, turn: [], running: false, usage: { prompt_tokens: 0, completion_tokens: 0 } };
+        this.previewRequested.delete(sessionKey(host, n.session_id));
+        const snap: Snapshot = {
+          session_id: n.session_id,
+          model: "trace",
+          cwd: n.cwd,
+          history: n.history,
+          turn: [],
+          running: false,
+          usage: { prompt_tokens: 0, completion_tokens: 0 },
+        };
         if (this.claims(host, n.session_id)) {
-          this.previews.delete(key(host, n.session_id));
+          this.previews.delete(sessionKey(host, n.session_id));
           this.install(host, snap, true, true);
         } else {
           const view = SessionView.fromSnapshot(host, snap, this.hooks(host));
           view.readOnly = true;
-          this.previews.set(key(host, n.session_id), { modified: this.recordedModified(host, n.session_id), view });
+          this.previews.set(sessionKey(host, n.session_id), { modified: this.hostStore.recordedModified(host, n.session_id), view });
         }
         break;
       }
       case "queue": {
-        const v = this.views.get(key(host, n.session_id));
+        const v = this.views.get(sessionKey(host, n.session_id));
         if (v) v.queued = n.queued;
         break;
       }
       case "queue_edited": {
-        const v = this.views.get(key(host, n.session_id));
+        const v = this.views.get(sessionKey(host, n.session_id));
         if (v) this.onQueueEdited(v, n.turn_id, n.updated);
         break;
       }
       case "event": {
-        const v = this.views.get(key(host, n.session_id));
+        const v = this.views.get(sessionKey(host, n.session_id));
         if (v) v.apply(n.event, this.hooks(host));
         break;
       }
       case "path_completions":
-        this.onPathCompletions(host, n.request_id, n.paths);
+        this.pathCompleter.onCompletions(
+          host,
+          n.request_id,
+          n.paths,
+          this.cur,
+          (paths, pick) => this.platform.choosePath(paths, pick),
+          (msg) => this.setFlash(msg),
+          () => this.redraw(),
+        );
         break;
       case "resolved_paths":
-        this.onResolvedPaths(host, n.request_id, n.cwd, n.found);
+        this.pathResolver.onResolved(host, n.request_id, n.cwd, n.found);
         break;
       case "file": {
         const want = this.pendingFile;
         if (want && want.host === host) {
           this.pendingFile = null;
-          this.file = new FileView(host, want.cwd, n.file, want.line);
-          this.mode = "normal";
-        } else if (this.file && this.file.host === host) {
-          // A reload, or the base switched.
-          this.file.replace(n.file);
-          if (this.file.base === "default" && !n.file.base) {
-            this.file.base = "head";
-            this.setFlash("no default branch (origin/HEAD, origin/main, origin/master); showing HEAD");
+          this.panes.pushOrReplaceTop(createFilePane(new FileView(host, want.cwd, n.file, want.line)));
+          this.enterNormal();
+        } else {
+          const fp = this.panes.findTop("file");
+          if (fp && fp.view.host === host) {
+            fp.view.replace(n.file);
+            if (fp.view.base === "default" && !n.file.base) {
+              fp.view.base = "head";
+              this.setFlash("no default branch (origin/HEAD, origin/main, origin/master); showing HEAD");
+            }
           }
         }
         break;
@@ -290,10 +397,16 @@ export class App {
           this.setFlash("no uncommitted changes");
           break;
         }
-        this.openList(`Changed files — ${n.files.length}`, "Enter opens · j/k · q back", n.files.map(([st, p]) => ({ label: p, detail: st })), 0, (i) => {
-          this.openFile(n.files[i][1]);
-          return false;
-        });
+        this.openList(
+          `Changed files — ${n.files.length}`,
+          "Enter opens · j/k · q back",
+          n.files.map(([st, p]) => ({ label: p, detail: st })),
+          0,
+          (i) => {
+            this.openFile(n.files[i][1]);
+            return false;
+          },
+        );
         break;
       }
       case "error":
@@ -310,13 +423,8 @@ export class App {
     return hit;
   }
 
-  private recordedModified(host: number, id: string): number | null {
-    const s = this.hosts[host]?.recorded.find((s: SessionInfo) => s.id === id);
-    return s ? millis(s.modified) : null;
-  }
-
   private install(host: number, snap: Snapshot, makeCurrent: boolean, readOnly: boolean) {
-    const k = key(host, snap.session_id);
+    const k = sessionKey(host, snap.session_id);
     const old = this.views.get(k);
     const fresh = SessionView.fromSnapshot(host, snap, this.hooks(host));
     fresh.readOnly = readOnly;
@@ -341,10 +449,10 @@ export class App {
     this.cur = v;
     this.railFocus = false;
     this.railSel = { host: v.host, id: v.id, header: false };
-    if (this.mode !== "insert") this.mode = "normal";
+    if (this.mode !== "insert") this.enterNormal();
     const name = this.hosts[v.host]?.name ?? "local";
     const hash = `#${encodeURIComponent(name)}/${encodeURIComponent(v.id)}${v.readOnly ? "/trace" : ""}`;
-    if (typeof location !== "undefined" && location.hash !== hash) history.replaceState(null, "", hash);
+    this.platform.writeHash(hash);
   }
 
   // ------------------------------------------------------------------ rail
@@ -374,7 +482,7 @@ export class App {
     if (on) {
       this.railOpen = true;
       if (!this.railFocus) this.railSel = { host: this.cur.host, id: this.cur.id, header: false };
-      this.mode = "normal";
+      this.enterNormal();
     }
     this.railFocus = on && this.railOpen;
     this.requestPreview();
@@ -384,7 +492,7 @@ export class App {
   shown(): SessionView {
     const s = this.railSel;
     if (!this.railFocus || !s || s.header || (s.host === this.cur.host && s.id === this.cur.id)) return this.cur;
-    const k = key(s.host, s.id);
+    const k = sessionKey(s.host, s.id);
     return this.views.get(k) ?? this.previews.get(k)?.view ?? placeholder(`loading ${s.id}…`, s.host);
   }
 
@@ -395,19 +503,16 @@ export class App {
   private requestPreview() {
     const s = this.railSel;
     if (!this.railFocus || !s || s.header || (s.host === this.cur.host && s.id === this.cur.id)) return;
-    const k = key(s.host, s.id);
+    const k = sessionKey(s.host, s.id);
     if (this.views.has(k) || this.previews.has(k) || this.previewRequested.has(k)) return;
     this.previewRequested.add(k);
     this.request(s.host, { type: "read_trace", session_id: s.id });
   }
 
-  /** Sessions left by opening a subagent from the chat; Ctrl-o (or q in the trace) returns. */
-  private back: SessionView[] = [];
-
   /** Enter on a `task` in the chat: the subagent's session, read-only like its rail row. */
   openSubagent(id: string) {
     const host = this.cur.host;
-    const k = key(host, id);
+    const k = sessionKey(host, id);
     const from = this.cur;
     const ready = this.views.get(k) ?? this.previews.get(k)?.view;
     if (ready) {
@@ -435,14 +540,14 @@ export class App {
   openSelected() {
     const r = this.railRows[this.railIndex()];
     this.railFocus = false;
-    this.mode = "normal";
+    this.enterNormal();
     if (!r) return;
     if (r.header) {
       this.setFlash(`starting a session on ${this.hosts[r.host].name}…`);
       return this.newSession(r.host);
     }
     if (r.host === this.cur.host && r.id === this.cur.id) return;
-    const k = key(r.host, r.id);
+    const k = sessionKey(r.host, r.id);
     const open = this.views.get(k);
     if (open) return this.show(open);
     const pre = this.previews.get(k);
@@ -470,9 +575,6 @@ export class App {
     this.pendingOpen = { host, id: null };
     this.request(host, { type: "new", cwd: this.newSessionDir(host) });
   }
-
-  /** Script errors of diagrams, passed to the model with the next message so it can fix them. */
-  diagramErrors: () => { title: string; message: string }[] = () => [];
 
   /** Sends the answer to the `ask` waiting in the session on screen. */
   answer(answer: Answer) {
@@ -578,7 +680,7 @@ export class App {
     }
     // The hub queues turns; the user entry appears when the turn starts.
     if (v.running) this.setFlash("queued — sends when the current turn finishes");
-    const errors = this.diagramErrors();
+    const errors = this.platform.diagramErrors();
     if (errors.length) {
       text += `\n\n<diagram_errors>\n${errors.map((e) => `"${e.title}": ${e.message}`).join("\n")}\n</diagram_errors>`;
     }
@@ -586,48 +688,25 @@ export class App {
     this.request(v.host, { type: "send", session_id: v.id, text, effort: this.effort, model, diagrams: true });
   }
 
-  /** Tab completion in flight: its request id, where it was asked, and how to put a path in. */
-  private completion: { id: number; host: number; session: string; token: string; apply: (path: string) => boolean } | null = null;
-  private completionIds = 0;
-  // ------------------------------------------------------------------ files and links
+  // ------------------------------------------------------------------ panes & overlays
 
-  /** The file open over the chat, if any. */
-  file: FileView | null = null;
-  private pendingFile: { host: number; cwd: string; line?: number } | null = null;
-
-  /** The cursor of what the main pane shows: the open file, else the session. */
-  cursor() {
-    return this.queueView?.cur ?? this.file?.cur ?? this.listView?.cur ?? this.shown().cur;
+  /** The cursor of the active pane: the top overlay pane, else the shown transcript. */
+  cursor(): Cursor {
+    return this.panes.top()?.cur ?? this.shown().cur;
   }
 
-  // ------------------------------------------------------------------ lists
-
-  /**
-   * A list to pick from in the main pane (changed files, models). `pick` returns true when the
-   * list should close; a file opened from it opens over the list, and `q` there comes back.
-   */
-  listView: {
-    title: string;
-    hint: string;
-    items: { label: string; detail?: string }[];
-    sel: number;
-    cur: { row: number; col: number; top: number; follow: boolean; want: number | null };
-    pick: (i: number) => boolean;
-  } | null = null;
-  private pendingFiles: { host: number; cwd: string } | null = null;
-
-  openList(title: string, hint: string, items: { label: string; detail?: string }[], sel: number, pick: (i: number) => boolean) {
-    this.listView = { title, hint, items, sel: Math.max(0, Math.min(sel, items.length - 1)), cur: { row: 0, col: 0, top: 0, follow: false, want: null }, pick };
-    this.mode = "normal";
+  openList(title: string, hint: string, items: ListItem[], sel: number, pick: (i: number) => boolean) {
+    this.panes.pushOrReplaceTop(createListPane(title, hint, items, sel, pick));
+    this.enterNormal();
   }
 
   closeList() {
-    this.listView = null;
+    this.panes.popKind("list");
   }
 
   pickListed() {
     const l = this.listView;
-    if (l && l.items.length && l.pick(l.sel)) this.listView = null;
+    if (l && l.items.length && l.pick(l.sel)) this.panes.popKind("list");
   }
 
   /** `F` or `:files`: the session's files with uncommitted changes, from its host. */
@@ -652,12 +731,6 @@ export class App {
 
   // ------------------------------------------------------------------ review comments
 
-  /** What the comment being written is about; `editing` when changing a queued one instead. */
-  commentTarget: Anchor | null = null;
-  editing: number | null = null;
-  /** The comment queue on screen (`Q`): the selected comment, and a cursor on its heading. */
-  queueView: { sel: number; cur: { row: number; col: number; top: number; follow: boolean; want: number | null }; heads: number[] } | null = null;
-
   /**
    * `c` (or Enter in a file): starts a comment on the visual selection, or on the line under the
    * cursor. Chat text is quoted; file lines keep their line numbers and diff signs.
@@ -669,16 +742,18 @@ export class App {
       return false;
     }
     const c = this.cursor();
-    const from = this.mode === "visual" || this.mode === "vline" ? this.vAnchor ?? c : c;
+    const m = this.modeState;
+    const from = m.kind === "visual" || m.kind === "vline" ? m.anchor : c;
     const [s, t] = from.row < c.row || (from.row === c.row && from.col <= c.col) ? [from, c] : [c, from];
-    const linewise = this.mode !== "visual";
+    const linewise = m.kind !== "visual";
     let anchor: Anchor | null = null;
-    if (this.file) {
-      const lines = this.file.lineOf.slice(s.row, t.row + 1).filter((l, i, all) => l && l.kind !== "Hunk" && all.indexOf(l) === i);
+    const activeFile = this.file;
+    if (activeFile) {
+      const lines = activeFile.lineOf.slice(s.row, t.row + 1).filter((l, i, all) => l && l.kind !== "Hunk" && all.indexOf(l) === i);
       if (lines.length) {
         const nums = lines.flatMap((l) => (l!.new ?? l!.old) ?? []);
         const snippet = lines.map((l) => (l!.kind === "Add" ? "+" : l!.kind === "Del" ? "-" : " ") + l!.text).join("\n");
-        anchor = { kind: "file", path: this.file.file.rel, lines: nums.length ? [Math.min(...nums), Math.max(...nums)] : null, snippet };
+        anchor = { kind: "file", path: activeFile.file.rel, lines: nums.length ? [Math.min(...nums), Math.max(...nums)] : null, snippet };
       }
     } else {
       const sel = this.rows.slice(s.row, t.row + 1);
@@ -692,63 +767,64 @@ export class App {
       this.setFlash("nothing to comment on here — select text with v or V", true);
       return false;
     }
-    this.commentTarget = anchor;
-    this.editing = null;
-    this.mode = "comment";
+    this.modeState = { kind: "comment", target: { kind: "new", anchor } };
     return true;
   }
 
   /** Saves the comment editor's text into the queue (or into the queued comment being edited). */
   saveComment(body: string) {
     const v = this.cur;
+    const m = this.modeState;
     if (!body.trim()) this.setFlash("empty comment discarded");
-    else if (this.editing != null) {
-      const c = v.comments[this.editing];
-      if (c) c.body = body;
-    } else if (this.commentTarget) {
-      v.comments.push({ anchor: this.commentTarget, body });
-      this.setFlash(`comment queued (${v.comments.length}) — sent with your next message`);
+    else if (m.kind === "comment") {
+      if (m.target.kind === "edit") {
+        const c = v.comments[m.target.index];
+        if (c) c.body = body;
+      } else {
+        v.comments.push({ anchor: m.target.anchor, body });
+        this.setFlash(`comment queued (${v.comments.length}) — sent with your next message`);
+      }
     }
     this.closeComment();
   }
 
   closeComment() {
-    this.commentTarget = null;
-    this.editing = null;
-    this.vAnchor = null;
-    this.mode = "normal";
+    this.enterNormal();
   }
 
   /** The comment being edited: its subject and starting text. */
   commentDraft(): { title: string; excerpt: string; body: string } | null {
-    if (this.mode !== "comment") return null;
-    if (this.editing != null) {
-      const c = this.cur.comments[this.editing];
+    const m = this.modeState;
+    if (m.kind !== "comment") return null;
+    if (m.target.kind === "edit") {
+      const c = this.cur.comments[m.target.index];
       if (!c) return null;
-      return { title: `Edit comment [${this.editing + 1}]`, excerpt: c.anchor.kind === "chat" ? c.anchor.quote : c.anchor.snippet, body: c.body };
+      return {
+        title: `Edit comment [${m.target.index + 1}]`,
+        excerpt: c.anchor.kind === "chat" ? c.anchor.quote : c.anchor.snippet,
+        body: c.body,
+      };
     }
-    const a = this.commentTarget;
-    if (!a) return null;
+    const a = m.target.anchor;
     const on = a.kind === "chat" ? a.source : a.lines ? `${a.path}:${a.lines[0]}${a.lines[1] !== a.lines[0] ? `-${a.lines[1]}` : ""}` : a.path;
     return { title: `Comment on ${on}`, excerpt: a.kind === "chat" ? a.quote : a.snippet, body: "" };
   }
 
   /** `Q`: the comment queue, to review, edit or delete before sending. */
   openQueue() {
-    this.queueView = { sel: 0, cur: { row: 0, col: 0, top: 0, follow: false, want: null }, heads: [] };
+    if (this.panes.top()?.kind === "queue") return;
+    this.panes.push(createCommentQueuePane());
   }
 
   closeQueue() {
-    this.queueView = null;
+    this.panes.popKind("queue");
   }
 
   /** Edits the selected queued comment in the comment editor. */
   editQueued() {
     const q = this.queueView;
     if (!q || !this.cur.comments[q.sel]) return;
-    this.editing = q.sel;
-    this.commentTarget = null;
-    this.mode = "comment";
+    this.modeState = { kind: "comment", target: { kind: "edit", index: q.sel } };
   }
 
   deleteQueued(all = false) {
@@ -770,12 +846,14 @@ export class App {
     return out;
   }
 
+  // ------------------------------------------------------------------ files & paths
+
   /** Opens a link: a file from the chat in the file view, anything else in a new tab. */
   openHref(href: string) {
     const f = parseFileHref(href);
     if (f) this.openFile(f.path, f.line);
     else {
-      this.openUrl(href);
+      this.platform.openUrl(href);
       this.setFlash(`opened ${href}`);
     }
   }
@@ -787,7 +865,7 @@ export class App {
   }
 
   closeFile() {
-    this.file = null;
+    this.panes.popKind("file");
   }
 
   /** Re-reads the open file (against its current base). */
@@ -805,64 +883,6 @@ export class App {
     this.reloadFile();
   }
 
-  /** Files on each host and directory: absolute path, null for "not a file", absent if unknown. */
-  private pathCache = new Map<string, Map<string, string | null>>();
-  /** Paths layout asked about that have not been sent yet, per host and directory. */
-  private pathWanted = new Map<string, Set<string>>();
-  private pathRequests = new Map<number, { host: number; cwd: string; paths: string[] }>();
-  private pathIds = 0;
-  private pathEpoch = 0;
-
-  private pathLinks(host: number, cwd: string): PathLinks | undefined {
-    if (!cwd) return;
-    const k = key(host, cwd);
-    let known = this.pathCache.get(k);
-    if (!known) this.pathCache.set(k, (known = new Map()));
-    const cache = known;
-    return {
-      epoch: this.pathEpoch,
-      lookup: (p) => {
-        const hit = cache.get(p);
-        if (hit !== undefined) return hit;
-        let want = this.pathWanted.get(k);
-        if (!want) this.pathWanted.set(k, (want = new Set()));
-        want.add(p);
-        return undefined;
-      },
-    };
-  }
-
-  /** Sends what the last layout asked about; answers bump the epoch and redraw. */
-  private flushPaths() {
-    for (const [k, want] of this.pathWanted) {
-      const [hostStr, cwd] = k.split("\u0000");
-      const host = Number(hostStr);
-      const cache = this.pathCache.get(k)!;
-      const paths = [...want].slice(0, 200);
-      this.pathWanted.delete(k);
-      if (!this.hosts[host]?.connected) continue;
-      const id = ++this.pathIds;
-      for (const p of paths) cache.set(p, null); // asked; a file if the answer says so
-      this.pathRequests.set(id, { host, cwd, paths });
-      this.out({ type: "request", host, request: { type: "resolve_paths", cwd, request_id: id, paths } });
-    }
-  }
-
-  private onResolvedPaths(host: number, id: number, cwd: string, found: [string, string][]) {
-    const req = this.pathRequests.get(id);
-    if (!req || req.host !== host) return;
-    this.pathRequests.delete(id);
-    const cache = this.pathCache.get(key(host, cwd));
-    if (!cache || !found.length) return;
-    for (const [p, abs] of found) cache.set(p, abs);
-    this.pathEpoch++;
-  }
-
-  /** Opens a link in a new tab (`gx`); tests stub it. */
-  openUrl: (url: string) => void = (url) => { window.open(url, "_blank", "noopener"); };
-  /** Offers several completions; the page shows a menu (tests can stub it). */
-  choosePath: (paths: string[], pick: (path: string) => void) => void = () => {};
-
   /**
    * Asks the session's host to complete `token`, a path relative to the session's directory.
    * `apply` replaces the token in the prompt and returns false when the prompt changed since.
@@ -870,32 +890,10 @@ export class App {
   completePath(token: string, apply: (path: string) => boolean): boolean {
     const v = this.cur;
     if (v.readOnly || !v.id) return false;
-    const id = ++this.completionIds;
-    if (this.request(v.host, { type: "complete_path", session_id: v.id, request_id: id, prefix: token })) {
-      this.completion = { id, host: v.host, session: v.id, token, apply };
-    }
-    return true;
+    return this.pathCompleter.request(v.host, v.id, token, apply, (host, req) => this.request(host, req));
   }
 
-  private onPathCompletions(host: number, id: number, paths: string[]) {
-    const c = this.completion;
-    if (!c || c.id !== id || c.host !== host) return;
-    this.completion = null;
-    if (this.cur.host !== c.host || this.cur.id !== c.session) return;
-    if (!paths.length) return this.setFlash(c.token ? `no paths start with ${c.token}` : "no files here");
-    if (paths.length === 1) {
-      c.apply(paths[0]);
-      return;
-    }
-    // Fill in what every match shares, then offer the matches.
-    const common = paths.reduce((p, s) => {
-      let i = 0;
-      while (i < p.length && p[i] === s[i]) i++;
-      return p.slice(0, i);
-    });
-    if (common.length > c.token.length && !c.apply(common)) return;
-    this.choosePath(paths, (p) => { c.apply(p); this.redraw(); });
-  }
+  // ------------------------------------------------------------------ turn control & commands
 
   /**
    * Ctrl-Enter: send the prompt (or save the queued edit), then start every waiting message at
@@ -936,62 +934,88 @@ export class App {
   }
 
   runCommand(cmd: string) {
-    const [name, ...rest] = cmd.trim().split(/\s+/);
-    const arg = rest.join(" ");
-    switch (name) {
-      case "": return;
-      case "help": case "h": this.help = true; return;
-      case "new": this.newSession(); return;
-      case "q": case "q!": case "qa": case "quit": this.setFlash("close the tab to leave; sessions keep running in the hub"); return;
-      case "model": {
-        if (!arg) return this.pickModel();
-        this.cur.model = arg;
-        return this.setFlash(`model ${this.cur.model} from the next turn`);
-      }
-      case "host":
-        if (!arg) return this.setFlash(":host user@box[:/dir]", true);
-        this.out({ type: "add_host", spec: arg });
-        return this.setFlash(`connecting to ${arg}…`);
-      case "restart":
-        this.request(this.cur.host, { type: "restart" });
-        return;
-      case "rail": this.railOpen = !this.railOpen; return;
-      case "e": {
-        if (!arg) return this.setFlash("usage: :e path[:line]", true);
-        const [path, line] = splitLine(arg);
-        this.openFile(path, line);
-        return;
-      }
-      case "files": this.changedFiles(); return;
-      case "now": this.sendNow(); return;
-    }
-    this.setFlash(`unknown command: ${name}`, true);
+    dispatchCommand(cmd, {
+      showHelp: () => { this.help = true; },
+      newSession: () => this.newSession(),
+      pickModel: () => this.pickModel(),
+      setModel: (model) => {
+        this.cur.model = model;
+        this.setFlash(`model ${this.cur.model} from the next turn`);
+      },
+      addHost: (spec) => {
+        this.out({ type: "add_host", spec });
+        this.setFlash(`connecting to ${spec}…`);
+      },
+      restartHost: () => { this.request(this.cur.host, { type: "restart" }); },
+      toggleRail: () => { this.railOpen = !this.railOpen; },
+      openFile: (path, line) => this.openFile(path, line),
+      changedFiles: () => this.changedFiles(),
+      sendNow: () => this.sendNow(),
+      setFlash: (msg, err) => this.setFlash(msg, err),
+    });
   }
 
-  // ------------------------------------------------------------------ layout
+  // ------------------------------------------------------------------ layout & viewport clamping
+
+  /** Prepares rail, rows, and clamped cursor before a read-only `View.draw()`. */
+  prepare(cols: number, visibleRows: number) {
+    this.refreshRail();
+    this.relayout(cols);
+    this.clamp(visibleRows);
+  }
+
+  /** Keeps the active cursor inside `rows` and its viewport window. */
+  clamp(vis = this.visibleRows) {
+    this.visibleRows = vis;
+    const c = this.cursor();
+    const rows = this.rows;
+    if (c.follow) c.row = Math.max(0, rows.length - 1);
+    c.row = Math.max(0, Math.min(c.row, rows.length - 1));
+    const len = rows[c.row]?.text.length ?? 0;
+    c.col = Math.max(0, Math.min(c.col, this.modeState.kind === "visual" ? len : Math.max(0, len - 1)));
+    if (c.row < c.top) c.top = c.row;
+    if (c.row >= c.top + vis) c.top = c.row - vis + 1;
+    c.top = Math.max(0, Math.min(c.top, Math.max(0, rows.length - vis)));
+    if (c.row < c.top) c.top = c.row;
+  }
 
   relayout(cols: number) {
     this.cols = cols;
-    if (this.queueView) {
-      this.rows = queueRows(this.cur.comments, this.queueView, Math.max(10, cols - 3));
-      return;
-    }
-    if (!this.file && this.listView) {
-      this.rows = listRows(this.listView, Math.max(10, cols - 3));
-      return;
-    }
-    if (this.file) {
-      this.rows = this.file.rows(Math.max(10, cols - 3), this.commentedLines(this.file.file.rel));
-      return;
+    const W = Math.max(10, cols - 3);
+    const pane = this.panes.top();
+    if (pane) {
+      switch (pane.kind) {
+        case "queue":
+          this.rows = queueRows(this.cur.comments, pane, W);
+          return;
+        case "list":
+          this.rows = listRows(pane, W);
+          return;
+        case "file":
+          this.rows = pane.view.rows(W, this.commentedLines(pane.view.file.rel));
+          return;
+      }
     }
     const v = this.shown();
-    this.rows = layout(v.entries, Math.max(10, cols - 3), this.spin, this.pathLinks(v.host, v.cwd));
-    this.flushPaths();
+    const epoch = this.pathResolver.epoch;
+    const c = this.layoutCache;
+    if (c && c.view === v && c.v === v.v && c.cols === cols && c.epoch === epoch && (!c.animating || c.spin === this.spin)) {
+      this.rows = c.rows;
+      return;
+    }
+    const rows = layout(v.entries, W, this.spin, this.pathResolver.links(v.host, v.cwd));
+    const animating = v.entries.some(isEntryAnimating);
+    this.layoutCache = { view: v, v: v.v, cols, epoch, spin: this.spin, animating, rows };
+    this.rows = rows;
+    this.pathResolver.flush(
+      (host) => !!this.hostStore.get(host)?.connected,
+      (host, req) => this.out({ type: "request", host, request: req }),
+    );
   }
 
   busy(): boolean {
     for (const v of this.views.values()) if (v.running) return true;
-    return this.hosts.some((h) => h.running.size > 0 || [...h.live.values()].some((l) => l.state === "running"));
+    return this.hostStore.hasRunning();
   }
 }
 
@@ -1002,8 +1026,8 @@ function placeholder(text: string, host = 0): SessionView {
   return v;
 }
 
-function parseHash(): { host: string; id: string; readOnly: boolean } | null {
-  const m = location.hash.match(/^#([^/]+)\/([^/]+)(\/trace)?$/);
+function parseHash(hash: string): { host: string; id: string; readOnly: boolean } | null {
+  const m = hash.match(/^#([^/]+)\/([^/]+)(\/trace)?$/);
   return m ? { host: decodeURIComponent(m[1]), id: decodeURIComponent(m[2]), readOnly: !!m[3] } : null;
 }
 
@@ -1016,45 +1040,4 @@ function sourceLabel(e: Row["e"]): string {
     case "tool": return `the ${e.tool!.name} call (${e.tool!.summary})`;
     default: return "a status message";
   }
-}
-
-/** Rows of the comment queue: a title, then each comment's label, excerpt and text. */
-function queueRows(comments: Comment[], q: NonNullable<App["queueView"]>, W: number): Row[] {
-  const e = { id: -2, k: "info" as const, text: "", collapsed: false, streaming: false, v: 0 };
-  const rows: Row[] = [];
-  const push = (segs: Row["segs"], bg?: string) => rows.push({ g: ["  ", ""], segs, bg, e, text: segs.map((x) => x[0]).join("") });
-  push([[` Comment queue — ${comments.length} `, "b"], ["  sent with your next message · j/k · e edit · dd delete · D clear · q back", "dim"]], "code");
-  push([]);
-  if (!comments.length) push([["No comments yet. In the chat or a file, press c (or select with v/V, then c).", "dim"]]);
-  q.heads = [];
-  comments.forEach((c, i) => {
-    q.heads.push(rows.length);
-    push([[`[${i + 1}] ${label(c)}`, "b"]], i === q.sel ? "user" : undefined);
-    const ex = (c.anchor.kind === "chat" ? c.anchor.quote : c.anchor.snippet).split("\n");
-    for (const l of ex.slice(0, 6)) push([["  ▌ ", "dim"], [l.slice(0, Math.max(1, W - 6)), "fgdim"]]);
-    if (ex.length > 6) push([[`  ▌ … +${ex.length - 6} lines`, "dim"]]);
-    for (const l of c.body.split("\n")) push([["  ", ""], [l, ""]]);
-    push([]);
-  });
-  q.cur.row = q.heads[q.sel] ?? 0;
-  q.cur.col = 0;
-  return rows;
-}
-
-
-/** Rows of a pick list: a title, then one row per item with its detail on the right. */
-function listRows(l: NonNullable<App["listView"]>, W: number): Row[] {
-  const e = { id: -3, k: "info" as const, text: "", collapsed: false, streaming: false, v: 0 };
-  const rows: Row[] = [];
-  const push = (segs: Row["segs"], bg?: string) => rows.push({ g: ["  ", ""], segs, bg, e, text: segs.map((x) => x[0]).join("") });
-  push([[` ${l.title} `, "b"], [`  ${l.hint}`, "dim"]], "code");
-  push([]);
-  const width = Math.max(10, ...l.items.map((i) => i.label.length));
-  l.items.forEach((it, i) => {
-    const label = it.label.padEnd(Math.min(width, Math.max(10, W - 12)));
-    push([[label, i === l.sel ? "b" : ""], ...(it.detail ? [[`  ${it.detail}`, "dim"] as Row["segs"][number]] : [])], i === l.sel ? "user" : undefined);
-  });
-  l.cur.row = l.sel + 2;
-  l.cur.col = 0;
-  return rows;
 }

@@ -22,6 +22,15 @@ export class FileView {
   lineOf: (DiffLine | null)[] = [];
   /** A line number to put the cursor on once rows are laid out; "first" for the first change. */
   private jump: number | "first" | null;
+  /** Memoized rows keyed on `(file, full, W, commentedKey)`. */
+  private cache: {
+    file: FileDiff;
+    full: boolean;
+    W: number;
+    commentedKey: string;
+    rows: Row[];
+    lineOf: (DiffLine | null)[];
+  } | null = null;
 
   constructor(host: number, cwd: string, file: FileDiff, line?: number) {
     this.host = host;
@@ -58,31 +67,46 @@ export class FileView {
     return `${f.rel} — ${state}${f.base ? ` vs ${f.base}` : ""} — ${this.full ? "file" : "diff"} view`;
   }
 
-  /** Rows for width `W`: a title, then one or more rows per line (long lines wrap). */
+  /** Rows for width `W`: a title, then one or more rows per line (long lines wrap). Memoized on `(file, full, W, commented)`. */
   rows(W: number, commented: Set<number> = new Set()): Row[] {
-    const lang = this.file.rel.split(".").pop() ?? "";
-    const src = (this.full ? this.file.full : this.file.diff).filter((l) => l.kind !== "Meta");
-    const rows: Row[] = [];
-    this.lineOf = [];
-    const push = (r: Omit<Row, "e" | "text">, line: DiffLine | null) => {
-      rows.push({ ...r, e: NO_ENTRY, text: r.segs.map((s) => s[0]).join("") });
-      this.lineOf.push(line);
-    };
-    push({ g: ["  ", ""], segs: [[this.title(), "b"]], bg: "code" }, null);
-    // Within each run of changes, removed and added lines pair up to mark the words that changed.
-    const words = this.full ? new Map() : pairRanges(src, (l) => (l.kind === "Del" ? "del" : l.kind === "Add" ? "add" : "other"), (l) => l.text);
-    for (const l of src) {
-      if (l.kind === "Hunk") {
-        push({ g: ["  ", ""], segs: [[l.text, "aqua"]], bg: "hunk" }, l);
-        continue;
+    const commentedKey = commented.size === 0 ? "" : [...commented].sort((a, b) => a - b).join(",");
+    let rows: Row[];
+    if (
+      this.cache &&
+      this.cache.file === this.file &&
+      this.cache.full === this.full &&
+      this.cache.W === W &&
+      this.cache.commentedKey === commentedKey
+    ) {
+      rows = this.cache.rows;
+      this.lineOf = this.cache.lineOf;
+    } else {
+      const lang = this.file.rel.split(".").pop() ?? "";
+      const src = (this.full ? this.file.full : this.file.diff).filter((l) => l.kind !== "Meta");
+      rows = [];
+      const lineOf: (DiffLine | null)[] = [];
+      const push = (r: Omit<Row, "e" | "text">, line: DiffLine | null) => {
+        rows.push({ ...r, e: NO_ENTRY, text: r.segs.map((s) => s[0]).join("") });
+        lineOf.push(line);
+      };
+      push({ g: ["  ", ""], segs: [[this.title(), "b"]], bg: "code" }, null);
+      // Within each run of changes, removed and added lines pair up to mark the words that changed.
+      const words = this.full ? new Map() : pairRanges(src, (l) => (l.kind === "Del" ? "del" : l.kind === "Add" ? "add" : "other"), (l) => l.text);
+      for (const l of src) {
+        if (l.kind === "Hunk") {
+          push({ g: ["  ", ""], segs: [[l.text, "aqua"]], bg: "hunk" }, l);
+          continue;
+        }
+        const kind = l.kind === "Del" ? "del" : l.kind === "Add" ? "add" : "ctx";
+        const n = l.kind === "Del" ? l.old : l.new;
+        diffRows(kind, l.text, n, lang, W, words.get(l)).forEach((r, i) => {
+          // A queued comment on the line marks it.
+          const g: Seg = i === 0 && n != null && commented.has(n) ? ["● ", "orange"] : r.g ?? ["  ", ""];
+          push({ ...r, g }, l);
+        });
       }
-      const kind = l.kind === "Del" ? "del" : l.kind === "Add" ? "add" : "ctx";
-      const n = l.kind === "Del" ? l.old : l.new;
-      diffRows(kind, l.text, n, lang, W, words.get(l)).forEach((r, i) => {
-        // A queued comment on the line marks it.
-        const g: Seg = i === 0 && n != null && commented.has(n) ? ["● ", "orange"] : r.g ?? ["  ", ""];
-        push({ ...r, g }, l);
-      });
+      this.lineOf = lineOf;
+      this.cache = { file: this.file, full: this.full, W, commentedKey, rows, lineOf };
     }
     if (this.jump != null && rows.length > 1) {
       const want = this.jump;

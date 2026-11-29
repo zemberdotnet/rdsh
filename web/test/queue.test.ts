@@ -146,7 +146,7 @@ test("Ctrl-Enter answering a form in words does not interrupt the turn it serves
 test("Tab completes the path before the cursor, and several matches open a menu", () => {
   const { app, input, requests, notice } = setup();
   const t = Object.assign(input, {
-    setRangeText(s: string, a: number, b: number) { this.text = this.text.slice(0, a) + s + this.text.slice(b); this.selectionStart = this.selectionEnd = a + s.length; },
+    setRangeText(s: string, a: number, b: number) { input.text = input.text.slice(0, a) + s + input.text.slice(b); input.selectionStart = input.selectionEnd = a + s.length; },
   });
   const keys = new Keys(app, null!, t as unknown as HTMLTextAreaElement);
   const tab = () => keys.insertKey({ key: "Tab" } as KeyboardEvent);

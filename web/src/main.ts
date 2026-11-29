@@ -1,39 +1,56 @@
-// Boot: the WebSocket to `rdsh web`, DOM events, timers.
+// Boot: the WebSocket to `rdsh web`, DOM events, timers, Platform wiring, unified keyboard dispatch.
 
 import { App } from "./app.ts";
 import { ChoiceMenu } from "./choice-menu.ts";
 import { keyName, Keys } from "./keys.ts";
 import { linkAt } from "./layout.ts";
+import { browserPlatform } from "./platform.ts";
 import type { ClientMsg, ServerMsg } from "./proto.ts";
 import { GUTTER, View } from "./view.ts";
 
 const input = document.querySelector("#input") as HTMLTextAreaElement;
+const commentInput = document.querySelector("#comment-input") as HTMLTextAreaElement;
 const main = document.querySelector("#main") as HTMLElement;
 const railEl = document.querySelector("#rail") as HTMLElement;
+const formEl = document.querySelector("#form") as HTMLElement;
 
 let ws: WebSocket | null = null;
 let frame = 0;
 const redraw = () => {
   if (!frame) frame = requestAnimationFrame(() => {
     frame = 0;
+    view.syncPanels();
+    app.prepare(view.cols(), view.visibleRows());
     view.draw();
   });
 };
-const app = new App((m: ClientMsg) => ws?.readyState === WebSocket.OPEN && ws.send(JSON.stringify(m)), redraw, {
-  get: () => input.value,
-  set: (s) => { input.value = s; },
+
+const pathMenu = new ChoiceMenu<string>("Path completions");
+const platform = browserPlatform({
+  choosePath: (paths, pick) =>
+    pathMenu.show(document.querySelector("#prompt") as HTMLElement, paths.map((p) => ({ label: p, value: p })), pick, { owner: input }),
+  diagramErrors: () => {
+    const out = [...view.frames.errors.values()];
+    view.frames.errors.clear();
+    return out;
+  },
 });
+
+const app = new App(
+  (m: ClientMsg) => ws?.readyState === WebSocket.OPEN && ws.send(JSON.stringify(m)),
+  redraw,
+  { get: () => input.value, set: (s) => { input.value = s; } },
+  platform,
+);
 const view = new View(app);
 const keys = new Keys(app, view, input);
-const pathMenu = new ChoiceMenu<string>("Path completions");
-app.choosePath = (paths, pick) =>
-  pathMenu.show(document.querySelector("#prompt") as HTMLElement, paths.map((p) => ({ label: p, value: p })), pick, { owner: input });
 
 // ------------------------------------------------------------------ connection
 
 let backoff = 500;
 function connect() {
-  const sock = new WebSocket(`ws://${location.host}/ws`);
+  const proto = location.protocol === "https:" ? "wss:" : "ws:";
+  const sock = new WebSocket(`${proto}//${location.host}/ws`);
   ws = sock;
   sock.onopen = () => { backoff = 500; };
   sock.onmessage = (ev) => {
@@ -47,54 +64,45 @@ function connect() {
   };
   sock.onclose = () => {
     if (ws !== sock) return;
-    app.connected = false;
-    for (const h of app.hosts) h.connected = false;
-    app.clearQueues();
+    app.onSocketClosed();
     redraw();
     setTimeout(connect, backoff);
     backoff = Math.min(backoff * 2, 8000);
   };
 }
 
-// ------------------------------------------------------------------ keys
+// ------------------------------------------------------------------ unified keyboard dispatch
 
-document.addEventListener("keydown", (e) => {
-  if (document.activeElement === input && app.mode === "insert") return;
-  if (document.activeElement?.id === "comment-input" && app.mode === "comment") return;
+function dispatchKeydown(e: KeyboardEvent) {
+  const mode = app.modeState.kind;
+  if (mode === "insert" && document.activeElement === input) {
+    // An open completion menu takes Tab, arrows, Ctrl-n/p, Enter and Escape first.
+    if (pathMenu.handle(e) || keys.insertKey(e)) {
+      e.preventDefault();
+      redraw();
+    }
+    return;
+  }
+  if (mode === "comment" && document.activeElement === commentInput) {
+    // The review comment editor: Enter saves, Shift-Enter is a newline, Ctrl-Enter saves and sends, Esc cancels.
+    if (e.key === "Escape") app.closeComment();
+    else if (e.key === "Enter" && !e.shiftKey && !e.altKey) {
+      app.saveComment(commentInput.value);
+      if (e.ctrlKey) app.sendNow();
+    } else return;
+    e.preventDefault();
+    e.stopPropagation();
+    commentInput.value = "";
+    redraw();
+    return;
+  }
   if (keys.handle(e)) {
     e.preventDefault();
     redraw();
   }
-});
+}
 
-input.addEventListener("keydown", (e) => {
-  if (app.mode !== "insert") return;
-  // An open completion menu takes Tab, arrows, Ctrl-n/p, Enter and Escape first.
-  if (pathMenu.handle(e)) {
-    e.preventDefault();
-    redraw();
-    return;
-  }
-  if (keys.insertKey(e)) {
-    e.preventDefault();
-    redraw();
-  }
-});
-// The review comment editor: Enter saves, Shift-Enter is a newline, Ctrl-Enter saves and
-// sends, Esc cancels.
-const commentInput = document.querySelector("#comment-input") as HTMLTextAreaElement;
-commentInput.addEventListener("keydown", (e) => {
-  if (app.mode !== "comment") return;
-  if (e.key === "Escape") app.closeComment();
-  else if (e.key === "Enter" && !e.shiftKey && !e.altKey) {
-    app.saveComment(commentInput.value);
-    if (e.ctrlKey) app.sendNow();
-  } else return;
-  e.preventDefault();
-  e.stopPropagation();
-  commentInput.value = "";
-  redraw();
-});
+document.addEventListener("keydown", dispatchKeydown);
 
 input.addEventListener("input", () => { app.histPos = null; pathMenu.close(); view.drawPrompt(); });
 window.addEventListener("resize", () => pathMenu.position());
@@ -105,13 +113,13 @@ input.addEventListener("focus", () => {
     return;
   }
   app.focusRail(false);
-  app.mode = "insert";
+  app.enterInsert();
   redraw();
 });
 input.addEventListener("blur", () => {
   pathMenu.close();
   if (app.mode === "insert") {
-    app.mode = "normal";
+    app.enterNormal();
     redraw();
   }
 });
@@ -126,7 +134,8 @@ window.addEventListener("message", (ev) => {
   const m = view.frames.receive(k, ev.data);
   if (!m) return redraw();
   if (m.type === "focus") {
-    if (app.diagram?.key !== k) {
+    const activeKey = app.modeState.kind === "diagram" ? app.modeState.diagram.key : null;
+    if (activeKey !== k) {
       app.focusRail(false);
       if (document.activeElement === input) input.blur();
       keys.enterDiagram(k, false);
@@ -150,11 +159,6 @@ window.addEventListener("message", (ev) => {
 });
 
 view.frames.onChange = redraw;
-app.diagramErrors = () => {
-  const out = [...view.frames.errors.values()];
-  view.frames.errors.clear();
-  return out;
-};
 
 // ------------------------------------------------------------------ mouse
 
@@ -178,8 +182,9 @@ main.addEventListener("mousedown", (ev) => {
   if (app.railFocus) app.focusRail(false);
   if (document.activeElement === input) input.blur();
   if (app.mode === "diagram") keys.leaveDiagram();
-  if (app.mode !== "visual" && app.mode !== "vline") app.mode = "normal";
+  if (app.mode !== "visual" && app.mode !== "vline") app.enterNormal();
   app.relayout(view.cols());
+  app.clamp(view.visibleRows());
   const rect = main.getBoundingClientRect();
   const c = app.cursor();
   c.row = Math.min(app.rows.length - 1, c.top + Math.floor((ev.clientY - rect.top) / view.lh));
@@ -234,22 +239,21 @@ const form = view.form;
 form.onAnswer = (a) => { app.answer(a); redraw(); };
 form.onFlash = (s, err) => { app.setFlash(s, err); redraw(); };
 form.onLeave = (words) => {
-  app.mode = "normal";
+  app.enterNormal();
   if (words) keys.startInsert();
   redraw();
 };
 // The mode follows the focus: in the panel it is FORM, anywhere else it is not.
-const formEl = document.querySelector("#form") as HTMLElement;
 formEl.addEventListener("focusin", () => {
   if (app.mode !== "form") {
     app.focusRail(false);
-    app.mode = "form";
+    app.enterForm();
     redraw();
   }
 });
 formEl.addEventListener("focusout", (e) => {
   if (!form.has(e.relatedTarget as Node | null) && app.mode === "form") {
-    app.mode = "normal";
+    app.enterNormal();
     redraw();
   }
 });

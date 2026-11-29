@@ -1,6 +1,7 @@
 // Line diffs for edits, and which part of a changed line changed (word level), for the
 // second, stronger highlight on removed and added lines.
 
+import { applyRanges } from "./dom.ts";
 import type { Seg } from "./layout.ts";
 
 export type Op = { kind: "ctx" | "del" | "add"; text: string };
@@ -132,18 +133,5 @@ function covers(r: Ranges, text: string): boolean {
 /** Adds `cls` to the parts of `segs` inside `ranges` (offsets from the start of `segs`). */
 export function mark(segs: Seg[], ranges: Ranges, cls: string, offset = 0): Seg[] {
   if (!ranges.length) return segs;
-  const out: Seg[] = [];
-  let col = offset;
-  for (const [t, c, ...rest] of segs) {
-    let i = 0;
-    while (i < t.length) {
-      const inside = ranges.some(([s, e]) => col + i >= s && col + i < e);
-      let j = i + 1;
-      while (j < t.length && ranges.some(([s, e]) => col + j >= s && col + j < e) === inside) j++;
-      out.push([t.slice(i, j), inside ? `${c} ${cls}`.trim() : c, ...rest]);
-      i = j;
-    }
-    col += t.length;
-  }
-  return out;
+  return applyRanges(segs, ranges.map(([a, b]) => ({ a, b, cls })), offset);
 }
