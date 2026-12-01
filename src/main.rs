@@ -279,24 +279,7 @@ fn load_config(cwd: &Path, model: Option<&str>, vm: &VmArgs) -> Result<Config> {
     if let Some(m) = model {
         cfg.model = m.to_owned();
     }
-    if let Some(branch) = &vm.vm_branch {
-        let mut agentvm = cfg.agentvm.take().unwrap_or_default();
-        agentvm.branch = branch.clone();
-        agentvm.ssh_program = cfg.ssh_program.clone();
-        if !vm.vm_workers.is_empty() {
-            agentvm.workers = vm.vm_workers.clone();
-        }
-        if let Some(seed) = &vm.vm_seed {
-            agentvm.seed = Some(seed.clone());
-        }
-        if let Some(image) = &vm.vm_image {
-            agentvm.image = image.clone();
-        }
-        if let Some(provider_cmd) = &vm.vm_provider_cmd {
-            agentvm.worker_provider_cmd = Some(provider_cmd.clone());
-        }
-        cfg.agentvm = Some(agentvm);
-    }
+    rdsh::workspace::apply_vm_args(&mut cfg.workspace, &cfg.ssh_program, vm);
     Ok(cfg)
 }
 
@@ -414,7 +397,7 @@ fn factory(cfg: Config, default_cwd: PathBuf, provider: Arc<dyn Provider>) -> Fa
         match kind {
             OpenKind::New(dir) => {
                 let dir = dir.unwrap_or_else(|| default_cwd.clone());
-                if cfg.agentvm.is_none() && !dir.is_dir() {
+                if !cfg.has_remote_workspace() && !dir.is_dir() {
                     bail!("{} is not a directory on this host", dir.display());
                 }
                 session::build(&cfg, &dir, provider.clone(), Start::New, questions)

@@ -571,6 +571,10 @@ impl Workspace for AgentVmWorkspace {
         "linux"
     }
 
+    fn default_cwd(&self) -> Option<&Path> {
+        Some(Path::new("/workspace/work"))
+    }
+
     fn read_file<'a>(
         &'a self,
         cwd: &'a Path,

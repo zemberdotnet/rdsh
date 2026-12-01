@@ -44,10 +44,11 @@ pub fn build(
     questions: Option<Arc<tools::ask::Questions>>,
 ) -> Result<Agent> {
     let dir = cfg.sessions_dir();
-    let effective_cwd = match &cfg.agentvm {
-        Some(_) => Path::new("/workspace/work"),
-        None => cwd,
-    };
+    let effective_cwd = cfg
+        .workspace
+        .as_ref()
+        .and_then(crate::workspace::WorkspaceConfig::default_cwd)
+        .unwrap_or(cwd);
     let (session_id, trace, history, turn_model, last_checkpoint) = match start {
         Start::New => {
             let id = new_session_id();
@@ -65,19 +66,11 @@ pub fn build(
         }
     };
     let bash_timeout = Duration::from_secs(cfg.bash_timeout_secs);
-    let workspace: Arc<dyn crate::workspace::Workspace> = match &cfg.agentvm {
-        Some(vm_cfg) => {
-            let mut vm_cfg = vm_cfg.clone();
-            if vm_cfg.ssh_program.is_empty() {
-                vm_cfg.ssh_program = cfg.ssh_program.clone();
-            }
-            Arc::new(crate::workspace::agentvm::AgentVmWorkspace::new(
-                vm_cfg,
-                last_checkpoint,
-            ))
-        }
-        None => Arc::new(crate::workspace::LocalWorkspace),
-    };
+    let workspace = crate::workspace::build(
+        cfg.workspace.as_ref(),
+        &cfg.ssh_program,
+        last_checkpoint,
+    );
     let mut base = tools::builtin_with_workspace(workspace.clone());
     if let Some(key) = &cfg.kagi_api_key {
         let kagi = Kagi::new(key.clone(), cfg.kagi_base_url.clone().unwrap_or_else(|| tools::web::DEFAULT_BASE_URL.into()))?;

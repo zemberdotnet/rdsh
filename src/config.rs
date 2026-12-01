@@ -54,8 +54,8 @@ pub struct Config {
     pub session_titles: bool,
     /// Remote machines whose hubs the browser UI also attaches to (over SSH).
     pub hosts: Vec<HostConfig>,
-    /// Optional `agentvm` microVM workspace backend (local or remote spot worker).
-    pub agentvm: Option<crate::workspace::agentvm::AgentVmConfig>,
+    /// Optional pluggable workspace backend (e.g. `local`, `agentvm`, etc.).
+    pub workspace: Option<crate::workspace::WorkspaceConfig>,
     /// SSH client used for remote hosts.
     pub ssh_program: String,
     /// Command run on a remote host to reach its hub.
@@ -143,7 +143,7 @@ impl Default for Config {
             length_routing: true,
             session_titles: true,
             hosts: Vec::new(),
-            agentvm: None,
+            workspace: None,
             ssh_program: "ssh".into(),
             remote_command: vec!["rdsh".into(), "connect".into()],
             serve_idle_secs: 1800,
@@ -271,6 +271,13 @@ impl Config {
             .unwrap_or_else(|| data_home().join("rdsh").join("sessions"))
     }
 
+    /// True when the configured workspace executes remotely/isolated rather than on the local host.
+    pub fn has_remote_workspace(&self) -> bool {
+        self.workspace
+            .as_ref()
+            .is_some_and(crate::workspace::WorkspaceConfig::is_remote)
+    }
+
     /// Formats the effective configuration as readable JSON with all secret keys redacted.
     pub fn format_redacted(&self) -> String {
         let deepseek_auth = self.api_key.as_ref().map(|_| {
@@ -315,7 +322,7 @@ impl Config {
             "length_routing": self.length_routing,
             "session_titles": self.session_titles,
             "hosts": self.hosts,
-            "agentvm": self.agentvm,
+            "workspace": self.workspace,
             "ssh_program": self.ssh_program,
             "remote_command": self.remote_command,
             "serve_idle_secs": self.serve_idle_secs,

@@ -8,6 +8,7 @@ use std::{
     future::Future,
     path::{Path, PathBuf},
     pin::Pin,
+    sync::Arc,
     time::Duration,
 };
 
@@ -15,6 +16,82 @@ use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+/// Pluggable workspace backend configuration (`~/.config/rdsh/config.json` -> `"workspace"`).
+///
+/// Any workspace implementation (local host, `agentvm` microVM, E2B, Modal, Docker, mock)
+/// plugs into `rdsh` through this tagged config and the [`Workspace`] trait.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "provider", rename_all = "snake_case")]
+pub enum WorkspaceConfig {
+    /// Direct execution on the local host OS (default).
+    Local,
+    /// Branchable Linux microVM backed by `agentvm serve --stdio`.
+    Agentvm(agentvm::AgentVmConfig),
+}
+
+impl WorkspaceConfig {
+    /// True when this workspace executes remotely/isolated rather than on the host OS.
+    pub fn is_remote(&self) -> bool {
+        !matches!(self, Self::Local)
+    }
+
+    /// Default working directory inside the workspace, if it differs from the host cwd.
+    pub fn default_cwd(&self) -> Option<&Path> {
+        match self {
+            Self::Local => None,
+            Self::Agentvm(_) => Some(Path::new("/workspace/work")),
+        }
+    }
+}
+
+/// Instantiates the concrete [`Workspace`] implementation for the configured backend.
+pub fn build(
+    cfg: Option<&WorkspaceConfig>,
+    default_ssh_program: &str,
+    initial_checkpoint: Option<WorkspaceCheckpoint>,
+) -> Arc<dyn Workspace> {
+    match cfg {
+        None | Some(WorkspaceConfig::Local) => Arc::new(LocalWorkspace),
+        Some(WorkspaceConfig::Agentvm(vm_cfg)) => {
+            let mut vm_cfg = vm_cfg.clone();
+            if vm_cfg.ssh_program.is_empty() {
+                vm_cfg.ssh_program = default_ssh_program.to_owned();
+            }
+            Arc::new(agentvm::AgentVmWorkspace::new(vm_cfg, initial_checkpoint))
+        }
+    }
+}
+
+/// Applies `--vm*` CLI overrides onto the generic [`WorkspaceConfig`] slot.
+pub fn apply_vm_args(
+    workspace: &mut Option<WorkspaceConfig>,
+    default_ssh_program: &str,
+    vm: &crate::cli::VmArgs,
+) {
+    let Some(branch) = &vm.vm_branch else {
+        return;
+    };
+    let mut cfg = match workspace.take() {
+        Some(WorkspaceConfig::Agentvm(existing)) => existing,
+        _ => agentvm::AgentVmConfig::default(),
+    };
+    cfg.branch = branch.clone();
+    cfg.ssh_program = default_ssh_program.to_owned();
+    if !vm.vm_workers.is_empty() {
+        cfg.workers = vm.vm_workers.clone();
+    }
+    if let Some(seed) = &vm.vm_seed {
+        cfg.seed = Some(seed.clone());
+    }
+    if let Some(image) = &vm.vm_image {
+        cfg.image = image.clone();
+    }
+    if let Some(provider_cmd) = &vm.vm_provider_cmd {
+        cfg.worker_provider_cmd = Some(provider_cmd.clone());
+    }
+    *workspace = Some(WorkspaceConfig::Agentvm(cfg));
+}
 
 /// Snapshot durability tier for remote workspaces.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -68,6 +145,11 @@ pub trait Workspace: Send + Sync {
     /// OS label reported in runtime context (`linux` for microVMs, host OS for local).
     fn platform(&self) -> &'static str {
         std::env::consts::OS
+    }
+
+    /// Default working directory inside the workspace, if it differs from the host cwd.
+    fn default_cwd(&self) -> Option<&Path> {
+        None
     }
 
     fn read_file<'a>(
