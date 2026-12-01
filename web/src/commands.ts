@@ -1,5 +1,3 @@
-// `:command` dispatch for the command line.
-
 import { splitLine } from "./layout.ts";
 
 export interface CommandContext {

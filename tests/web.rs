@@ -14,13 +14,11 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
-/// A request the stand-in received.
 struct Seen {
     head: String,
     body: Value,
 }
 
-/// Serves one canned `(status, body)` per connection, in order, and reports each request.
 async fn serve(replies: Vec<(u16, Value)>) -> (String, mpsc::UnboundedReceiver<Seen>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}/api/v1", listener.local_addr().unwrap());

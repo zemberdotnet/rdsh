@@ -21,21 +21,12 @@ use crate::{
     util::new_session_id,
 };
 
-/// How to start a session.
 pub enum Start<'a> {
     New,
     /// Session id, unique prefix, or `last`.
     Resume(&'a str),
 }
 
-/// Builds the top-level agent.
-///
-/// @param cfg validated configuration.
-/// @param cwd working directory for tools and prompts.
-/// @param provider model backend shared with subagents.
-/// @param start new session or one to resume from its trace.
-/// @param questions interactive question handle; when `Some`, registers the `ask` tool.
-/// @returns the agent; its history already holds any resumed messages.
 pub fn build(
     cfg: &Config,
     cwd: &Path,

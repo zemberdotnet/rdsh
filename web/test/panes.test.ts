@@ -26,20 +26,17 @@ test("PaneStack pushes, replaces, finds, and pops overlay panes in LIFO order", 
   assert.equal(stack.depth, 1);
   assert.strictEqual(stack.top(), list1);
 
-  // Opening a file pushes FilePane over ListPane.
   const filePane = createFilePane(new FileView(0, "/p", sampleDiff));
   stack.pushOrReplaceTop(filePane);
   assert.equal(stack.depth, 2);
   assert.strictEqual(stack.top(), filePane);
   assert.strictEqual(stack.findTop("list"), list1);
 
-  // Opening a second file while FilePane is on top replaces the top FilePane instead of stacking duplicates.
   const filePane2 = createFilePane(new FileView(0, "/p", { ...sampleDiff, rel: "b.ts" }));
   stack.pushOrReplaceTop(filePane2);
   assert.equal(stack.depth, 2);
   assert.strictEqual(stack.top(), filePane2);
 
-  // Opening CommentQueuePane pushes over FilePane; popping restores FilePane, then ListPane, then Transcript (null).
   const queuePane = createCommentQueuePane();
   stack.push(queuePane);
   assert.equal(stack.depth, 3);
@@ -84,12 +81,10 @@ test("App delegates cursor, relayout, and hash persistence cleanly through PaneS
   app.show(view);
   assert.equal(hash, "#local/s1", "Platform.writeHash received the session hash");
 
-  // Transcript base active.
   app.prepare(80, 20);
   assert.strictEqual(app.cursor(), view.cur);
   assert.ok(app.rows.some((r) => r.text.includes("hello transcript")));
 
-  // Push ListPane -> FilePane -> CommentQueuePane, verifying cursor and rows follow the top pane.
   app.openList("Files", "hint", [{ label: "a.ts" }], 0, () => false);
   app.prepare(80, 20);
   assert.strictEqual(app.cursor(), app.listView!.cur);
@@ -106,7 +101,6 @@ test("App delegates cursor, relayout, and hash persistence cleanly through PaneS
   assert.strictEqual(app.cursor(), app.queueView!.cur);
   assert.match(app.rows[0].text, /Comment queue/);
 
-  // Closing each pane pops back to the layer underneath.
   app.closeQueue();
   assert.ok(app.file !== null);
   app.closeFile();

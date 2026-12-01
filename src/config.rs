@@ -44,21 +44,16 @@ pub struct Config {
     pub bash_timeout_secs: u64,
     /// Retries for 429/5xx/connect failures before any output streamed.
     pub max_retries: u32,
-    /// Abort a model stream when no bytes arrive for this long.
     pub stream_idle_timeout_secs: u64,
     /// Where session traces are written; defaults to `$XDG_DATA_HOME/rdsh/sessions`.
     pub sessions_dir: Option<PathBuf>,
     /// Ask the decision model how long each reply should be (top-level turns only, not subagents or `rdsh run`).
     pub length_routing: bool,
-    /// Name new sessions with a short model-written title for the session rail.
     pub session_titles: bool,
     /// Remote machines whose hubs the browser UI also attaches to (over SSH).
     pub hosts: Vec<HostConfig>,
-    /// Optional pluggable workspace backend (e.g. `local`, `agentvm`, etc.).
     pub workspace: Option<crate::workspace::WorkspaceConfig>,
-    /// SSH client used for remote hosts.
     pub ssh_program: String,
-    /// Command run on a remote host to reach its hub.
     pub remote_command: Vec<String>,
     /// `rdsh serve` exits after this long with no clients and no running turns; 0 never exits.
     pub serve_idle_secs: u64,
@@ -83,25 +78,20 @@ pub struct Config {
     /// config file.
     #[serde(skip)]
     pub openai: Option<OpenAiAuth>,
-    /// `openai` came from the environment.
     #[serde(skip)]
     pub openai_from_env: bool,
     /// Kagi key from `KAGI_API_KEY`; enables `web_search` and `web_fetch`. Never read from the
     /// config file.
     #[serde(skip)]
     pub kagi_api_key: Option<String>,
-    /// Kagi API root from `KAGI_BASE_URL`.
     #[serde(skip)]
     pub kagi_base_url: Option<String>,
 }
 
-/// A remote machine in the session rail.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HostConfig {
-    /// Label in the rail.
     pub name: String,
-    /// SSH destination, e.g. `me@build-box`.
     pub ssh: String,
     /// Directory for new sessions there; only sessions from it are listed. Default: all.
     #[serde(default)]
@@ -163,10 +153,6 @@ impl Default for Config {
 }
 
 impl Config {
-    /// Loads configuration for a session rooted at `cwd`.
-    ///
-    /// @param cwd working directory whose `.env` is consulted.
-    /// @returns the validated configuration.
     pub fn load(cwd: &Path) -> Result<Self> {
         let (mut cfg, mut explicit_model) = match config_path() {
             Some(path) if path.exists() => {
@@ -220,9 +206,6 @@ impl Config {
         Ok(cfg)
     }
 
-    /// Picks the default model when the config and environment name none (the last login's, if
-    /// its provider still has credentials, else whichever provider does) and fills an unset
-    /// `models` list from the providers logged into.
     fn resolve_models(&mut self, last_login: Option<&str>, explicit: bool) {
         let has_deepseek = self.api_key.is_some();
         let has_openai = self.openai.is_some();
@@ -244,7 +227,6 @@ impl Config {
         }
     }
 
-    /// Rejects values that would make the agent unusable.
     pub fn validate(&self) -> Result<()> {
         if self.model.trim().is_empty() {
             bail!("config: `model` must not be empty");
@@ -264,21 +246,18 @@ impl Config {
         Ok(())
     }
 
-    /// Directory holding session trace files.
     pub fn sessions_dir(&self) -> PathBuf {
         self.sessions_dir
             .clone()
             .unwrap_or_else(|| data_home().join("rdsh").join("sessions"))
     }
 
-    /// True when the configured workspace executes remotely/isolated rather than on the local host.
     pub fn has_remote_workspace(&self) -> bool {
         self.workspace
             .as_ref()
             .is_some_and(crate::workspace::WorkspaceConfig::is_remote)
     }
 
-    /// Formats the effective configuration as readable JSON with all secret keys redacted.
     pub fn format_redacted(&self) -> String {
         let deepseek_auth = self.api_key.as_ref().map(|_| {
             if self.api_key_from_env { "[redacted (env)]" } else { "[redacted (stored)]" }
@@ -343,7 +322,6 @@ fn home() -> PathBuf {
     std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."))
 }
 
-/// `$XDG_CONFIG_HOME/rdsh` (default `~/.config/rdsh`).
 pub fn config_dir() -> PathBuf {
     std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
@@ -351,7 +329,6 @@ pub fn config_dir() -> PathBuf {
         .join("rdsh")
 }
 
-/// `$XDG_CONFIG_HOME/rdsh/config.json`.
 pub fn config_file_path() -> PathBuf {
     config_dir().join("config.json")
 }
@@ -366,7 +343,6 @@ fn data_home() -> PathBuf {
         .unwrap_or_else(|| home().join(".local").join("share"))
 }
 
-/// Parses a dotenv file (`KEY=value`, optional `export`, optional quotes); missing file → empty.
 pub fn read_dotenv(path: &Path) -> HashMap<String, String> {
     let Ok(text) = std::fs::read_to_string(path) else {
         return HashMap::new();
@@ -417,19 +393,14 @@ mod tests {
             c.resolve_models(last, explicit.is_some());
             (c.model, c.models)
         };
-        // Only DeepSeek: unchanged from before.
         let (m, ms) = resolved(Some("k"), None, None, None);
         assert_eq!((m.as_str(), ms.len()), ("deepseek-flash", 2));
-        // Only ChatGPT: its default, and only its models.
         let (m, ms) = resolved(None, chatgpt(), None, None);
         assert_eq!(m, "gpt-6.2-sol");
         assert!(ms.iter().all(|m| m.starts_with("gpt-")), "{ms:?}");
-        // Both: the last login wins, and the picker offers both.
         let (m, ms) = resolved(Some("k"), chatgpt(), Some("gpt-6-sol"), None);
         assert_eq!((m.as_str(), ms.len()), ("gpt-6-sol", 12));
-        // A last login whose credentials are gone is skipped.
         assert_eq!(resolved(Some("k"), None, Some("gpt-6-sol"), None).0, "deepseek-flash");
-        // The config or RDSH_MODEL always wins, and an unlisted model joins the picker.
         let (m, ms) = resolved(Some("k"), chatgpt(), Some("gpt-6-sol"), Some("qwen3"));
         assert_eq!((m.as_str(), ms[0].as_str()), ("qwen3", "qwen3"));
     }
@@ -489,7 +460,6 @@ mod tests {
             assert!(!out.contains(secret), "secret {secret} leaked in redacted config:\n{out}");
         }
 
-        // Also check OpenAI API key redaction.
         let cfg_oa = Config {
             openai: Some(OpenAiAuth::ApiKey { key: oa_key.into() }),
             openai_from_env: false,

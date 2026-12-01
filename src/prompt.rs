@@ -11,15 +11,10 @@ use crate::{tools::Registry, util::today};
 const WORKTREE_GUIDANCE: &str = "When making changes in a Git repository, prefer a dedicated Git worktree \
     unless instructed otherwise. Reuse a worktree already set aside for the task.";
 
-/// Guidance for the tools in `tools`, one paragraph per tool that provides any, in registry order.
 fn tool_guidance(tools: &Registry) -> String {
     tools.guidance().collect::<Vec<_>>().join("\n\n")
 }
 
-/// System prompt for the interactive (top-level) agent.
-///
-/// @param model model id named in the identity line.
-/// @param tools the agent's tools; each contributes its own usage rules.
 pub fn main(model: &str, tools: &Registry) -> String {
     format!(
         "You are rdsh, a coding agent powered by the {model} model, working in the user's terminal.\n\n\
@@ -35,10 +30,6 @@ pub fn main(model: &str, tools: &Registry) -> String {
     )
 }
 
-/// System prompt for subagents started by the `task` tool.
-///
-/// @param model model id named in the identity line.
-/// @param tools the subagent's tools.
 pub fn subagent(model: &str, tools: &Registry) -> String {
     format!(
         "You are a subagent of rdsh, a coding agent, powered by the {model} model. You were given one task by the \
@@ -52,12 +43,10 @@ pub fn subagent(model: &str, tools: &Registry) -> String {
     )
 }
 
-/// The runtime-context message for `cwd`, recomputed at the start of every turn.
 pub fn runtime_context(cwd: &Path) -> String {
     runtime_context_for(cwd, std::env::consts::OS)
 }
 
-/// The runtime-context message for `cwd` on a given target `platform` (e.g. `linux` for microVMs).
 pub fn runtime_context_for(cwd: &Path, platform: &str) -> String {
     format!(
         "Current runtime context. This snapshot supersedes earlier runtime-context snapshots.\n\n\
@@ -85,10 +74,6 @@ the height in text rows (default 18, at most 60).\n\
 const DIAGRAMS_OFF: &str = "<diagrams>The user is now in a terminal, which shows ```d3 blocks as plain \
 code: don't draw diagrams.</diagrams>";
 
-/// The note telling the model whether its ```d3 blocks are drawn, when that differs from what the
-/// history last said (so it is sent once per change, not every turn).
-///
-/// @param drawn whether this turn comes from a client that draws diagrams.
 pub fn diagrams_note(history: &[crate::llm::Message], drawn: bool) -> Option<String> {
     let last = history.iter().rev().find_map(|m| match m {
         crate::llm::Message::Directive { content } if content.starts_with("<diagrams>") => Some(content.as_str()),

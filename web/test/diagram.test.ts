@@ -50,7 +50,6 @@ test("Frames evicts least-recently-used hidden iframes past MAX_HIDDEN_FRAMES wi
   let n = 0;
   const frames = new Frames(layer, () => `http://d${++n}.localhost:8080/frame`, 2);
 
-  // Create a, b, c one by one, scrolling so only the newest is visible.
   frames.get("a", "s1", "A");
   frames.hideExcept(new Set(["a"]));
   frames.get("b", "s2", "B");
@@ -60,7 +59,6 @@ test("Frames evicts least-recently-used hidden iframes past MAX_HIDDEN_FRAMES wi
   assert.equal(frames.size, 3, "1 visible + 2 hidden fits within maxHidden=2");
   assert.equal(mounted.size, 3);
 
-  // Accessing d leaves 3 hidden (a, b, c) -> oldest hidden ("a") is evicted.
   frames.get("d", "s4", "D");
   frames.hideExcept(new Set(["d"]));
   assert.equal(frames.size, 3);
@@ -70,18 +68,15 @@ test("Frames evicts least-recently-used hidden iframes past MAX_HIDDEN_FRAMES wi
   assert.equal(created[0].removed, true, "evicted iframe is removed from the DOM");
   assert.ok(frames.has("b") && frames.has("c") && frames.has("d"));
 
-  // Re-visiting b refreshes its LRU position ahead of c and d.
   const bEl = frames.get("b", "s2", "B");
   assert.strictEqual(bEl, created[1] as unknown as HTMLIFrameElement, "cached hidden frame is reused");
   frames.hideExcept(new Set(["b"]));
 
-  // Viewing e now evicts c (oldest hidden), NOT b.
   frames.get("e", "s5", "E");
   frames.hideExcept(new Set(["e"]));
   assert.equal(frames.has("c"), false, "least-recently-used c was evicted");
   assert.ok(frames.has("b") && frames.has("d") && frames.has("e"));
 
-  // Scrolling back to previously evicted "a" cleanly recreates a new iframe.
   const a2 = frames.get("a", "s1", "A");
   assert.ok(a2 !== null);
   assert.notStrictEqual(a2, created[0] as unknown as HTMLIFrameElement);

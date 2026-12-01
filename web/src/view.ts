@@ -1,4 +1,3 @@
-// Draws the app onto the grid: transcript rows, rail, separator, status line, help.
 // `View.draw()` is strictly read-only on `App` and uses per-region fingerprints so 100ms
 // spinner ticks only repaint regions whose visible content actually changed.
 
@@ -13,7 +12,6 @@ export const GUTTER = 2;
 export const RAIL_W = 28;
 
 const $ = (s: string) => document.querySelector(s) as HTMLElement;
-/** Queued messages listed above the prompt; more collapse into a "+N more" row. */
 const QUEUE_ROWS = 4;
 /** Maximum height of a diagram in rows (matches `layout.ts`), used to bound viewport scans. */
 const MAX_DIAGRAM_ROWS = 60;
@@ -41,7 +39,6 @@ export class View {
   lh = 18;
   frames: Frames;
   form: FormPanel;
-  /** Called when a new question opens the form panel. */
   onQuestion: () => void = () => {};
   main = $("#main");
   private app: App;
@@ -88,7 +85,6 @@ export class View {
     $("#rail").style.width = `${RAIL_W * this.cw + 1}px`;
   }
 
-  /** Width of one `ch` as laid out now (letter spacing included). */
   private width(ch: string): number {
     const s = document.createElement("span");
     s.textContent = ch.repeat(200);
@@ -107,21 +103,16 @@ export class View {
     return Math.max(3, Math.floor(this.main.clientHeight / this.lh));
   }
 
-  /**
-   * Updates structural panels (rail visibility, form panel) before measuring the viewport and
-   * running `app.prepare(cols, visibleRows)`. Read-only on `App`.
-   */
+  /** Must run before measuring the viewport and calling `app.prepare()`. */
   syncPanels() {
     const a = this.app;
     $("#rail").classList.toggle("hidden", !a.railOpen);
-    // The form belongs to the session on screen; previews and traces show none.
     const q = a.previewing() || a.cur.readOnly ? null : a.cur.question;
     const wasOpen = this.form.open;
     this.form.sync(q);
     if (q && !wasOpen) this.onQuestion();
   }
 
-  /** Read-only render pass over prepared `App` state; skips regions whose fingerprint matches. */
   draw() {
     const a = this.app;
     this.drawTranscript();
@@ -217,7 +208,6 @@ export class View {
       this.fp.contentKey = contentKey;
     }
 
-    // Diagram frames over their reserved rows (bounded scan around the viewport).
     const width = this.main.clientWidth;
     const activeDiagramKey = m.kind === "diagram" ? m.diagram.key : "";
     const scanFrom = Math.max(0, c.top - 20 - MAX_DIAGRAM_ROWS);
@@ -321,7 +311,6 @@ export class View {
     el.innerHTML = html;
   }
 
-  /** The review comment editor: what the comment is on, a quote of it, and the text box. */
   private drawComment() {
     const d = this.app.commentDraft();
     const key = d ? `${d.title}\u0000${d.excerpt}` : "";
@@ -347,7 +336,6 @@ export class View {
     el.querySelector(".cquote")!.textContent = lines.slice(0, 4).join("\n") + (lines.length > 4 ? `\n… +${lines.length - 4} lines` : "");
   }
 
-  /** Messages waiting for the running turn, oldest first, right above the prompt. */
   private drawQueue() {
     const a = this.app;
     const el = $("#queue");
@@ -509,7 +497,6 @@ export class View {
   }
 }
 
-/** HTML of styled segments with `ranges` (columns) painted over them using sweep-line marking. */
 export function paint(segs: Seg[], ranges: readonly ClassRange[]): string {
   const marked = ranges.length ? applyRanges(segs, ranges) : segs;
   let html = "";

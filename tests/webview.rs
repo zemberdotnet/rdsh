@@ -77,7 +77,6 @@ async fn start(answers: Vec<&'static str>) -> Server {
     Server { port, token, _dir: dir }
 }
 
-/// A raw HTTP/1.1 GET; returns the status line and headers, and the body.
 async fn get(port: u16, path: &str, host: &str, cookie: Option<&str>) -> (String, String) {
     let mut s = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
     let cookie = cookie.map_or(String::new(), |c| format!("Cookie: {c}\r\n"));
@@ -136,7 +135,6 @@ where
     }
 }
 
-/// Skips messages until one matches.
 async fn until<S>(w: &mut S, f: impl Fn(&Value) -> bool) -> Value
 where
     S: StreamExt<Item = Result<Ws, tokio_tungstenite::tungstenite::Error>> + Unpin,
@@ -184,7 +182,6 @@ async fn the_page_runs_a_turn_through_the_relay() {
     assert_eq!(reply["notice"]["event"]["data"]["message"]["content"], "hello from the hub");
     until(&mut w, |v| v["notice"]["event"]["type"] == "turn_end").await;
 
-    // Requests to a host that does not exist come back as an error, not silence.
     w.send(send(json!({"type": "request", "host": 7, "request": {"type": "list"}}))).await.unwrap();
     let err = until(&mut w, |v| v["type"] == "error").await;
     assert!(err["message"].as_str().unwrap().contains("not connected"), "{err}");
@@ -214,7 +211,6 @@ async fn frame_names_reach_only_the_frame_files_which_allow_no_network() {
     assert_eq!(status(&head), 200);
     assert!(head.to_ascii_lowercase().contains("access-control-allow-origin: *"), "{head}");
     assert!(csp.contains(&format!("font-src http://{frame_host}/fonts/")), "{csp}");
-    // The page itself may embed only those frames, and loads nothing inline.
     let (head, _) = get(s.port, "/", &format!("127.0.0.1:{}", s.port), Some(&cookie)).await;
     let csp = head.lines().find(|l| l.to_ascii_lowercase().starts_with("content-security-policy:")).expect("a CSP");
     assert!(csp.contains(&format!("frame-src http://*.localhost:{}/frame", s.port)) && csp.contains("frame-ancestors 'none'"), "{csp}");

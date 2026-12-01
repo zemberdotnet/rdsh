@@ -14,7 +14,6 @@ test("esc and html escape untrusted values while preserving raw fragments", () =
 test("applyRanges sweeps sorted, unsorted, and overlapping ranges in O(segs + ranges)", () => {
   const segs: Seg[] = [["alpha ", "kw"], ["beta", "", "https://example.com"], [" gamma", "dim"]];
 
-  // Sorted disjoint ranges across segment boundaries preserve href and base classes.
   assert.deepEqual(applyRanges(segs, [{ a: 2, b: 8, cls: "match" }, { a: 12, b: 15, cls: "addw" }]), [
     ["al", "kw"],
     ["pha ", "kw match"],
@@ -25,7 +24,6 @@ test("applyRanges sweeps sorted, unsorted, and overlapping ranges in O(segs + ra
     ["a", "dim"],
   ]);
 
-  // Earlier range wins on overlap (e.g. visual selection over search match), even if unsorted.
   assert.deepEqual(
     applyRanges([["0123456789", ""]], [{ a: 3, b: 7, cls: "vis" }, { a: 1, b: 9, cls: "match" }]),
     [
@@ -37,7 +35,6 @@ test("applyRanges sweeps sorted, unsorted, and overlapping ranges in O(segs + ra
     ],
   );
 
-  // Offset shifts segment coordinates cleanly; empty/inverted ranges are ignored.
   assert.deepEqual(
     applyRanges([["abc", "c"]], [{ a: 10, b: 10, cls: "x" }, { a: 12, b: 11, cls: "x" }, { a: 11, b: 12, cls: "hi" }], 10),
     [["a", "c"], ["b", "c hi"], ["c", "c"]],

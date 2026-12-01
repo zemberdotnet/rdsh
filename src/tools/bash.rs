@@ -34,7 +34,6 @@ impl Bash {
         }
     }
 
-    /// Bash with background job support backed by local `jobs`.
     pub fn with_jobs(jobs: Arc<jobs::Jobs>) -> Self {
         Self {
             jobs: Some(jobs),
@@ -43,7 +42,6 @@ impl Bash {
         }
     }
 
-    /// Bash backed by an explicit `Workspace` (local host or `agentvm` microVM).
     pub fn with_workspace(workspace: Arc<dyn crate::workspace::Workspace>, background: bool) -> Self {
         Self { jobs: None, workspace, remote_background: background }
     }
@@ -128,7 +126,6 @@ impl Tool for Bash {
     }
 }
 
-/// Executes `command` inside a remote workspace (e.g. `agentvm` microVM).
 async fn run_remote(
     workspace: &dyn crate::workspace::Workspace,
     command: &str,
@@ -175,7 +172,6 @@ async fn run_remote(
     }
 }
 
-/// How a foreground wait ended.
 enum Waited {
     Exited(std::io::Result<std::process::ExitStatus>),
     Limit,
@@ -184,7 +180,6 @@ enum Waited {
 
 /// @param timeout kill limit from the model; without `jobs` it defaults to `ctx.bash_timeout`.
 /// @param jobs when set, a command outliving `ctx.bash_timeout` becomes a job instead.
-/// @param background start as a job right away.
 async fn run_command(
     command: &str,
     ctx: &ToolCtx,
@@ -321,7 +316,6 @@ async fn run_command(
     ToolOutput { content: text, is_error: !ok, edit_line: None, subagent_session: None }
 }
 
-/// Stdout, then stderr under a `[stderr]` marker.
 fn format_output(stdout: &[u8], stderr: &[u8]) -> String {
     let mut text = String::from_utf8_lossy(stdout).into_owned();
     let stderr = String::from_utf8_lossy(stderr);

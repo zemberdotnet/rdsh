@@ -36,7 +36,6 @@ pub struct Cli {
 }
 
 impl Cli {
-    /// Normalizes hidden backwards-compatible aliases into canonical commands.
     pub fn into_command(self) -> Command {
         match self.command {
             Command::Serve(args) => Command::Hub(HubCmd::Serve(args)),
@@ -126,7 +125,6 @@ pub struct VmArgs {
 }
 
 impl VmArgs {
-    /// Serializes populated VM flags back into CLI arguments for forwarding to `rdsh serve`.
     pub fn to_cli_args(&self) -> Vec<String> {
         let mut out = Vec::new();
         if let Some(branch) = &self.vm_branch {

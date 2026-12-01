@@ -13,7 +13,6 @@ const SNIPPET_CHARS: usize = 400;
 const FETCH_TIMEOUT: Duration = Duration::from_secs(30);
 const SEARCH_TIMEOUT: Duration = Duration::from_secs(20);
 
-/// A Kagi API client shared by both tools.
 pub struct Kagi {
     client: reqwest::Client,
     base_url: String,
@@ -21,7 +20,6 @@ pub struct Kagi {
 }
 
 impl Kagi {
-    /// @param base_url API root without a trailing slash (`DEFAULT_BASE_URL` in production).
     pub fn new(api_key: String, base_url: String) -> anyhow::Result<Arc<Self>> {
         let client = crate::http::shared_client()?;
         Ok(Arc::new(Self { client, base_url: base_url.trim_end_matches('/').to_owned(), api_key }))
@@ -80,7 +78,6 @@ fn str_list(args: &Value, key: &str) -> Vec<String> {
     }
 }
 
-/// `web_search`: ranked results with snippets.
 pub struct WebSearch(pub Arc<Kagi>);
 
 impl Tool for WebSearch {
@@ -146,7 +143,6 @@ impl Tool for WebSearch {
     }
 }
 
-/// Renders a `/search` response for the model.
 pub fn format_search(v: &Value, limit: usize) -> String {
     let data = &v["data"];
     let list = |key: &str| data[key].as_array().cloned().unwrap_or_default();
@@ -187,7 +183,6 @@ pub fn format_search(v: &Value, limit: usize) -> String {
     out.trim_end().to_owned()
 }
 
-/// `web_fetch`: pages as markdown.
 pub struct WebFetch(pub Arc<Kagi>);
 
 impl Tool for WebFetch {
@@ -237,7 +232,7 @@ impl Tool for WebFetch {
     }
 }
 
-/// Renders an `/extract` response; an error only when no page came back.
+/// Returns an error only when no page came back.
 pub fn format_extract(v: &Value) -> ToolOutput {
     let pages = v["data"].as_array().cloned().unwrap_or_default();
     let mut out = Vec::new();

@@ -39,7 +39,6 @@ use self::{index::SessionIndex, slot::Slot};
 /// Bounded per-client notice buffer so a stalled or slow client cannot grow memory unboundedly.
 pub const NOTICE_CHANNEL_CAPACITY: usize = 512;
 
-/// How the hub asks for an agent.
 pub enum OpenKind {
     /// In this directory, or the factory's default when `None`.
     New(Option<PathBuf>),
@@ -106,7 +105,6 @@ impl State {
         }
     }
 
-    /// Builds `Notice::Sessions` purely from in-memory state (zero disk I/O).
     fn sessions_notice(&self) -> Notice {
         let recorded = self.index.recorded(&self.sessions);
         let mut open: Vec<String> = self.sessions.keys().cloned().collect();
@@ -150,8 +148,7 @@ impl Drop for Inner {
 }
 
 impl Hub {
-    /// @param factory builds agents for `New` and `Open`.
-    /// @param sessions_dir where traces live; `None` disables listing and `ReadTrace`.
+    /// `sessions_dir` is where traces live; `None` disables listing and `ReadTrace`.
     pub fn new(factory: Factory, sessions_dir: Option<PathBuf>) -> Self {
         // Sweep traces left by sessions the user never typed into (crashed or killed hubs).
         if let Some(dir) = &sessions_dir {
@@ -203,28 +200,23 @@ impl Hub {
         (req_tx, nrx)
     }
 
-    /// Connected clients.
     pub fn clients(&self) -> usize {
         self.state().clients.len()
     }
 
-    /// Whether any session has an active or pending turn.
     pub fn has_active_turns(&self) -> bool {
         self.state().has_active_turns()
     }
 
-    /// Whether any session has a background job still running.
     pub fn has_background_jobs(&self) -> bool {
         self.state().has_background_jobs()
     }
 
-    /// Whether any session has active or pending turns or has background jobs running.
     pub fn busy(&self) -> bool {
         let st = self.state();
         st.has_active_turns() || st.has_background_jobs()
     }
 
-    /// Terminates all running background jobs across every session immediately.
     pub fn kill_all_jobs(&self) {
         let jobs: Vec<_> = self.state().sessions.values().filter_map(|s| s.jobs.clone()).collect();
         for j in jobs {
@@ -232,7 +224,6 @@ impl Hub {
         }
     }
 
-    /// Marks the hub as restarting, broadcasts `Notice::Restarting` once, and wakes the serve loop.
     pub fn request_restart(&self) {
         {
             // Serialize the restart flag with enqueueing so every accepted turn is visible to the drain check.
@@ -256,7 +247,6 @@ impl Hub {
         self.inner.state_changed.notify_one();
     }
 
-    /// Whether `Request::Restart` (or binary-change restart) has been triggered.
     pub fn restart_requested(&self) -> bool {
         self.inner.restart.load(Ordering::SeqCst)
     }

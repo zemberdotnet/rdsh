@@ -1,5 +1,4 @@
-// Vim keys: normal/visual on the transcript, the rail, the command and search lines, diagram
-// mode. The browser keeps Ctrl-w (close tab), so window commands use Ctrl-Space as the prefix;
+// The browser keeps Ctrl-w (close tab), so window commands use Ctrl-Space as the prefix;
 // Ctrl-w still works where the browser lets the page have it (an app window).
 
 import type { App, CommentQueuePane, ListPane } from "./app.ts";
@@ -44,7 +43,6 @@ export class Keys {
       return true;
     }
     if (key === "S-Tab") {
-      // An open file switches its diff base instead.
       const m = a.modeState.kind;
       if (a.file && (m === "normal" || m === "visual" || m === "vline")) a.toggleFileBase();
       else a.cycleEffort();
@@ -326,7 +324,6 @@ export class Keys {
     if (hit.wrapped) a.setFlash(forward ? "search hit bottom, continuing at top" : "search hit top, continuing at bottom");
   }
 
-  /** `gx` (any link) or `gf` (files only): the link under the cursor, else the row's first. */
   private openLink(row: Row | undefined, col: number, files = false) {
     const a = this.app;
     const ok = (h: string | undefined): h is string => !!h && (!files || !!parseFileHref(h));
@@ -336,7 +333,6 @@ export class Keys {
     a.openHref(href);
   }
 
-  /** Keys of a pick list (changed files, models). */
   private listKey(l: ListPane, key: string): boolean {
     const a = this.app;
     const n = l.items.length;
@@ -354,7 +350,6 @@ export class Keys {
     return true;
   }
 
-  /** Keys of the comment queue (`Q`). */
   private queueKey(q: CommentQueuePane, key: string): boolean {
     const a = this.app;
     const n = a.cur.comments.length;
@@ -380,7 +375,6 @@ export class Keys {
     return true;
   }
 
-  /** Keys of the file view; false for keys it leaves to the transcript's handling. */
   private fileKey(f: FileView, key: string): boolean {
     const a = this.app;
     switch (key) {
@@ -400,7 +394,6 @@ export class Keys {
     return true;
   }
 
-  /** Folds or unfolds the tool output or reasoning under the cursor. */
   fold(): boolean {
     const a = this.app;
     if (a.panes.top()) return false;
@@ -463,7 +456,6 @@ export class Keys {
     }
   }
 
-  /** Keys typed in the prompt box: only what the textarea does not do itself. */
   insertKey(e: KeyboardEvent): boolean {
     const a = this.app;
     const key = keyName(e);
@@ -486,7 +478,6 @@ export class Keys {
         t.setRangeText("\n", t.selectionStart, t.selectionEnd, "end");
         return true;
       case "Tab": {
-        // Complete the path before the cursor on the session's host.
         if (e.ctrlKey || e.altKey || e.metaKey || t.selectionStart !== t.selectionEnd) return false;
         const end = t.selectionStart;
         const token = t.value.slice(0, end).match(/[^\s'"`()<>[\]{},;]*$/)![0];
@@ -508,7 +499,6 @@ export class Keys {
       case "ArrowDown": {
         if (e.altKey || e.ctrlKey || e.shiftKey || e.metaKey || t.selectionStart !== t.selectionEnd) return false;
         const up = key === "ArrowUp";
-        // Move the cursor within multiline text before entering queue or history navigation.
         const side = up ? t.value.slice(0, t.selectionStart) : t.value.slice(t.selectionEnd);
         if (side.includes("\n")) return false;
         if (a.recallQueued(up)) return true;

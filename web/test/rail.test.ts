@@ -20,7 +20,6 @@ test("subagents nest in start order and old finished ones hide until shown", () 
   assert.deepEqual(ids(hidden.rows), ["b", "b-sub10", "a"]);
   assert.equal(hidden.hidden, 1);
   assert.deepEqual(ids(rail([h], true, now, () => false).rows), ["b", "b-sub2", "b-sub10", "a"]);
-  // The selected or current row stays.
   assert.deepEqual(ids(rail([h], false, now, (r) => r.id === "b-sub2").rows), ["b", "b-sub2", "b-sub10", "a"]);
 });
 

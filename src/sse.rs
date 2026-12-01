@@ -9,7 +9,6 @@ use futures_util::{Stream, StreamExt};
 /// buffer length, giving amortized O(1) framing without per-line `Vec::drain` memmoves.
 const COMPACT_THRESHOLD: usize = 4096;
 
-/// Incremental, cursor-based framer for SSE `data:` payloads.
 #[derive(Default, Debug)]
 pub struct SseFramer {
     buf: Vec<u8>,
@@ -21,10 +20,8 @@ impl SseFramer {
         Self::default()
     }
 
-    /// Appends `chunk` and invokes `on_data` for each complete `data:` payload.
-    ///
     /// Returning `Ok(true)` from `on_data` signals the stream is complete and stops processing
-    /// remaining lines in the chunk. Returns `Ok(true)` when `on_data` signaled completion.
+    /// remaining lines in the chunk.
     pub fn feed<F>(&mut self, chunk: &[u8], mut on_data: F) -> Result<bool>
     where
         F: FnMut(&str) -> Result<bool>,
@@ -43,9 +40,6 @@ impl SseFramer {
         Ok(false)
     }
 
-    /// Flushes any trailing buffered line that did not end with `\n` at EOF.
-    ///
-    /// Returns `Ok(true)` if `on_data` signaled completion.
     pub fn finish<F>(&mut self, mut on_data: F) -> Result<bool>
     where
         F: FnMut(&str) -> Result<bool>,
@@ -90,9 +84,6 @@ where
     on_data(data)
 }
 
-/// Reads chunks from `stream` enforcing `idle_timeout` per chunk, framing SSE `data:` payloads
-/// and invoking `on_data` for each one. Stops early if `on_data` returns `Ok(true)`, and flushes
-/// any trailing line without `\n` when the stream reaches EOF.
 pub async fn read_stream<S, B, E, F>(
     mut stream: S,
     idle_timeout: Duration,
@@ -124,7 +115,6 @@ where
     }
 }
 
-/// Reads a `reqwest::Response` byte stream as SSE with `idle_timeout`.
 pub async fn read_response<F>(
     resp: reqwest::Response,
     idle_timeout: Duration,
@@ -236,7 +226,6 @@ mod tests {
         .unwrap();
         assert_eq!(seen, vec!["a", "b", "final"]);
 
-        // Early stop when callback returns true.
         let chunks: Vec<std::result::Result<&[u8], io::Error>> = vec![
             Ok(b"data: one\ndata: [DONE]\ndata: ignored\n"),
         ];

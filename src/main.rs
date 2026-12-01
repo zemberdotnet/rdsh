@@ -61,7 +61,6 @@ fn real_main() -> Result<i32> {
                 let socket = args.socket.unwrap_or_else(net::default_socket);
                 runtime()?.block_on(async {
                     let code = rdsh::auth::login(&cfg, args.provider.as_deref(), args.device).await?;
-                    // A running hub keeps the default model it started with.
                     if std::os::unix::net::UnixStream::connect(&socket).is_ok() {
                         eprintln!(
                             "The session hub is running with its old default model; `rdsh hub restart` or `:restart` in the browser picks up this login."
@@ -196,11 +195,9 @@ fn real_main() -> Result<i32> {
     }
 }
 
-/// Launches the browser UI and local web server (`rdsh` / `rdsh ui` / `rdsh web`).
 fn run_ui(args: UiArgs) -> Result<i32> {
     let cwd = resolve_cwd(args.cwd.as_deref())?;
     let cfg = load_config(&cwd, args.model.as_deref(), &args.vm)?;
-    // A session to resume opens in the page (it fails here when it does not exist).
     let session = match args.resume.as_deref() {
         Some(q) => {
             let path = trace::find_session(&cfg.sessions_dir(), q)?;
@@ -378,7 +375,6 @@ async fn hub_restart(socket: &Path, action: &str) -> Result<i32> {
     }
 }
 
-/// Rebuilds `rdsh web` CLI arguments for in-place `exec`, pinning the bound port and `--no-open`.
 fn reexec_web_args(orig: &[String], port: u16) -> Vec<String> {
     let mut out = Vec::with_capacity(orig.len() + 3);
     let mut it = orig.iter();
@@ -397,7 +393,6 @@ fn reexec_web_args(orig: &[String], port: u16) -> Vec<String> {
     out
 }
 
-/// Remote hosts from the config plus `--host` flags (config names or `DEST[:DIR]`).
 fn remote_hosts(cfg: &Config, host_flags: &[String]) -> Result<Vec<HostConfig>> {
     let mut remotes = cfg.hosts.clone();
     for spec in host_flags {
@@ -412,8 +407,6 @@ fn remote_hosts(cfg: &Config, host_flags: &[String]) -> Result<Vec<HostConfig>> 
     Ok(remotes)
 }
 
-/// Builds agents for a hub: new sessions in the requested directory (default `default_cwd`),
-/// resumed ones in the directory recorded in their trace.
 fn factory(cfg: Config, default_cwd: PathBuf, provider: Arc<dyn Provider>) -> Factory {
     Arc::new(move |kind| {
         let questions = Some(Arc::new(rdsh::tools::ask::Questions::default()));

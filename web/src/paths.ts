@@ -1,11 +1,8 @@
-// Host-backed path resolution (making existing files clickable in transcripts) and Tab completion.
-
 import type { PathLinks } from "./layout.ts";
 import type { Request } from "./proto.ts";
 
 const hostDirKey = (host: number, cwd: string) => `${host}\u0000${cwd}`;
 
-/** Caches which path-like tokens exist on each `(host, cwd)` and batches unresolved lookups. */
 export class PathResolver {
   private cache = new Map<string, Map<string, string | null>>();
   private wanted = new Map<string, Set<string>>();
@@ -13,7 +10,6 @@ export class PathResolver {
   private nextId = 0;
   epoch = 0;
 
-  /** Returns a `PathLinks` lookup view for `layout()`, queueing unknown paths to ask the host. */
   links(host: number, cwd: string): PathLinks | undefined {
     if (!cwd) return;
     const k = hostDirKey(host, cwd);
@@ -33,7 +29,6 @@ export class PathResolver {
     };
   }
 
-  /** Sends batched `resolve_paths` requests for everything queued since the last flush. */
   flush(
     isConnected: (host: number) => boolean,
     send: (host: number, req: Extract<Request, { type: "resolve_paths" }>) => void,
@@ -52,7 +47,6 @@ export class PathResolver {
     }
   }
 
-  /** Incorporates a `resolved_paths` notice, bumping `epoch` when any new files were confirmed. */
   onResolved(host: number, id: number, cwd: string, found: [string, string][]): boolean {
     const req = this.requests.get(id);
     if (!req || req.host !== host) return false;
@@ -65,7 +59,6 @@ export class PathResolver {
   }
 }
 
-/** In-flight prompt Tab completion on the active session's host. */
 export class PathCompleter {
   private pending: {
     id: number;
@@ -111,7 +104,6 @@ export class PathCompleter {
       c.apply(paths[0]);
       return;
     }
-    // Fill in what every match shares, then offer the matches.
     const common = paths.reduce((p, s) => {
       let i = 0;
       while (i < p.length && p[i] === s[i]) i++;

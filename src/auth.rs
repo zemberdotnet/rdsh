@@ -31,7 +31,6 @@ pub struct Credentials {
     pub default_model: Option<String>,
 }
 
-/// How requests to OpenAI are authorized.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum OpenAiAuth {
@@ -45,7 +44,6 @@ pub fn credentials_path() -> PathBuf {
     config_dir().join("credentials.json")
 }
 
-/// Reads stored credentials; empty when the user has not logged in.
 pub fn load() -> Result<Credentials> {
     let path = credentials_path();
     let text = match std::fs::read_to_string(&path) {
@@ -58,7 +56,6 @@ pub fn load() -> Result<Credentials> {
     Ok(c)
 }
 
-/// Writes credentials with owner-only permissions.
 pub fn save(c: &Credentials) -> Result<PathBuf> {
     let path = credentials_path();
     std::fs::create_dir_all(config_dir()).context("creating config directory")?;
@@ -80,15 +77,12 @@ pub fn save(c: &Credentials) -> Result<PathBuf> {
     Ok(path)
 }
 
-/// Applies `change` to the stored credentials and saves them.
 pub fn update(change: impl FnOnce(&mut Credentials)) -> Result<PathBuf> {
     let mut c = load()?;
     change(&mut c);
     save(&c)
 }
 
-/// Removes one provider's login (`deepseek`, `openai`/`chatgpt`), or everything when `None`.
-/// Returns whether anything was removed.
 pub fn logout(provider: Option<&str>) -> Result<bool> {
     let Some(p) = provider else {
         return match std::fs::remove_file(credentials_path()) {
@@ -113,7 +107,6 @@ pub fn logout(provider: Option<&str>) -> Result<bool> {
     Ok(removed)
 }
 
-/// Reads a secret from the terminal without echoing it, or one line from piped stdin.
 fn read_secret(prompt: &str) -> Result<String> {
     let stdin = std::io::stdin();
     if !stdin.is_terminal() {
@@ -151,7 +144,6 @@ fn read_secret(prompt: &str) -> Result<String> {
     }
 }
 
-/// Checks a key with `GET {base_url}/models`.
 async fn verify(base_url: &str, key: &str) -> Result<()> {
     let client = crate::http::shared_client()?;
     let url = format!("{}/models", base_url.trim_end_matches('/'));
@@ -188,7 +180,6 @@ async fn read_key(env: &str, url: &str, label: &str, base_url: &str) -> Result<S
     Ok(key)
 }
 
-/// Asks which provider to log into when `rdsh auth login` names none.
 fn choose() -> Result<(&'static str, bool)> {
     if !std::io::stdin().is_terminal() {
         bail!("name a provider: rdsh auth login deepseek | chatgpt [--device] | openai");
@@ -211,11 +202,6 @@ fn choose() -> Result<(&'static str, bool)> {
     })
 }
 
-/// Interactive login.
-///
-/// @param provider `deepseek`, `chatgpt` or `openai`; `None` asks.
-/// @param device ChatGPT only: use a device code instead of a browser redirect.
-/// @returns process exit code.
 pub async fn login(cfg: &Config, provider: Option<&str>, device: bool) -> Result<i32> {
     let (provider, device) = match provider {
         Some(p) => (p, device),
@@ -246,9 +232,6 @@ pub async fn login(cfg: &Config, provider: Option<&str>, device: bool) -> Result
     Ok(0)
 }
 
-/// Formats a human-readable summary of DeepSeek and OpenAI/ChatGPT login state,
-/// environment overrides, ChatGPT account/token expiry, and effective default model.
-///
 /// Raw API keys and OAuth tokens are never included in the output.
 pub fn format_status(cfg: &Config) -> Result<String> {
     let creds = load()?;
@@ -359,7 +342,6 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             assert_eq!(std::fs::metadata(&p).unwrap().permissions().mode() & 0o777, 0o600);
         }
-        // Logging out of OpenAI keeps DeepSeek and drops OpenAI's default model.
         assert!(logout(Some("chatgpt")).unwrap());
         let c = load().unwrap();
         assert_eq!((c.openai, c.default_model, c.deepseek_api_key.is_some()), (None, None, true));
@@ -381,12 +363,11 @@ mod tests {
         let kagi_secret = "kagi-SECRET-5555";
         let decision_secret = "or-SECRET-4444";
 
-        // ChatGPT subscription (valid) + DeepSeek env override over stored key.
         let now = 1_000_000_000_000;
         let tok = chatgpt::Token {
             access: access_secret.into(),
             refresh: refresh_secret.into(),
-            expires_ms: now + 90 * 60 * 1000, // 1h 30m
+            expires_ms: now + 90 * 60 * 1000,
             account_id: "acct_abc123".into(),
         };
         let creds = Credentials {
@@ -416,7 +397,6 @@ mod tests {
             assert!(!out.contains(secret), "secret {secret} leaked in status output:\n{out}");
         }
 
-        // Expired ChatGPT token + OPENAI_API_KEY override.
         let expired_tok = chatgpt::Token {
             access: access_secret.into(),
             refresh: refresh_secret.into(),
@@ -433,7 +413,6 @@ mod tests {
         assert!(!expired_out.contains(access_secret));
         assert!(!expired_out.contains(refresh_secret));
 
-        // Save real credentials to disk and verify public `format_status(&cfg)` end-to-end.
         save(&Credentials {
             deepseek_api_key: Some(ds_secret.into()),
             openai: Some(OpenAiAuth::Chatgpt(expired_tok)),

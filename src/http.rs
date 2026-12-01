@@ -13,8 +13,6 @@ use std::{
 use anyhow::{Context, Result, anyhow, bail};
 use reqwest::{StatusCode, header::HeaderMap};
 
-/// Returns the process-wide shared HTTP client (single TLS root store and connection pool).
-///
 /// Callers with per-request deadlines should apply `.timeout(...)` on individual requests;
 /// streaming callers leave the request timeout unset and enforce idle timeouts on the stream.
 pub fn shared_client() -> Result<reqwest::Client> {
@@ -29,23 +27,18 @@ pub fn shared_client() -> Result<reqwest::Client> {
     Ok(CLIENT.get_or_init(|| built).clone())
 }
 
-/// Outcome of classifying a non-2xx HTTP response or transport error.
 #[derive(Debug)]
 pub enum RetryDecision {
     /// Retry after `after` if provided (e.g., from `Retry-After`), else exponential backoff.
     Retry { after: Option<Duration> },
     /// Refresh credentials once and immediately retry the request without consuming a retry attempt.
     RefreshAndRetry,
-    /// Do not retry; surface this error to the caller.
     Abort(anyhow::Error),
 }
 
-/// Per-provider policy injected into the retry executor.
 pub trait RequestPolicy {
-    /// Classifies a non-2xx HTTP response.
     fn classify_response(&self, status: StatusCode, headers: &HeaderMap, body: &str) -> RetryDecision;
 
-    /// Classifies a transport-level failure; defaults to retrying connect and timeout errors.
     fn classify_transport(&self, err: &reqwest::Error) -> RetryDecision {
         if err.is_connect() || err.is_timeout() {
             RetryDecision::Retry { after: None }
@@ -54,13 +47,11 @@ pub trait RequestPolicy {
         }
     }
 
-    /// Formats the final HTTP error when retries are exhausted (or refresh cannot be repeated).
     fn http_error(&self, status: StatusCode, body: &str) -> anyhow::Error {
         anyhow!("API error {status}: {}", body.trim())
     }
 }
 
-/// Parses a numeric `Retry-After` header (seconds) into a [`Duration`].
 pub fn retry_after(headers: &HeaderMap) -> Option<Duration> {
     let raw = headers.get(reqwest::header::RETRY_AFTER)?.to_str().ok()?.trim();
     if let Ok(secs) = raw.parse::<u64>() {
@@ -75,7 +66,6 @@ pub fn retry_after(headers: &HeaderMap) -> Option<Duration> {
     None
 }
 
-/// Exponential backoff (`500 * 2^attempt` ms) with light jitter (±12.5%).
 pub fn backoff_delay(attempt: u32) -> Duration {
     let base_ms = 500u64.saturating_mul(1u64 << attempt.min(10));
     let span = base_ms / 4;
@@ -86,7 +76,6 @@ pub fn backoff_delay(attempt: u32) -> Duration {
     Duration::from_millis(base_ms - span / 2 + offset)
 }
 
-/// Sends a request built by `build_request`, retrying according to `policy` up to `max_retries`.
 pub async fn execute<P, F, Fut>(
     policy: &P,
     max_retries: u32,
@@ -103,8 +92,7 @@ where
     .await
 }
 
-/// Sends a request built by `build_request`, retrying according to `policy` and invoking
-/// `on_refresh` at most once when the policy returns [`RetryDecision::RefreshAndRetry`].
+/// Invokes `on_refresh` at most once when the policy returns [`RetryDecision::RefreshAndRetry`].
 pub async fn execute_with_refresh<P, F, Fut, R, RFut>(
     policy: &P,
     max_retries: u32,
@@ -279,7 +267,6 @@ mod tests {
                 assert!(d >= lo && d <= hi, "attempt {attempt}: {d:?} not in [{lo:?}, {hi:?}]");
             }
         }
-        // High attempt numbers do not overflow.
         assert!(backoff_delay(100) <= Duration::from_millis(500 * 1024 + 500 * 128));
     }
 
@@ -315,7 +302,6 @@ mod tests {
         let recorded = sleeps.lock().unwrap();
         assert_eq!(recorded.len(), 2);
         assert_eq!(recorded[0], Duration::from_secs(7));
-        // Second retry had no Retry-After: attempt 1 backoff is around 1000ms (±12.5%).
         assert!(recorded[1] >= Duration::from_millis(875) && recorded[1] <= Duration::from_millis(1125));
     }
 
@@ -348,7 +334,6 @@ mod tests {
 
     #[tokio::test]
     async fn retry_executor_refreshes_at_most_once() {
-        // First case: 401 -> refresh -> 200 succeeds without sleeping.
         let url = serve_raw(vec![
             http_resp("401 Unauthorized", "", "expired"),
             http_resp("200 OK", "", "fresh"),
@@ -382,7 +367,6 @@ mod tests {
         assert_eq!(refreshes.load(Ordering::SeqCst), 1);
         assert_eq!(sleeps.load(Ordering::SeqCst), 0);
 
-        // Second case: repeated 401s refresh once and then abort instead of looping.
         let url = serve_raw(vec![
             http_resp("401 Unauthorized", "", "expired"),
             http_resp("401 Unauthorized", "", "still bad"),

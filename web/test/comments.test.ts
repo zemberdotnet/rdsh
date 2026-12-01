@@ -70,7 +70,6 @@ test("c comments on a chat line, V selections quote several, and the next messag
   // Quotes are the text as shown: markdown joins a paragraph's lines.
   assert.equal(app.commentDraft()?.excerpt, "I renamed b to b2. Second line here.");
   app.saveComment("drop the second");
-  // An empty comment is dropped.
   app.cursor().row = row;
   press("c");
   app.saveComment("   ");

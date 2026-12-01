@@ -16,18 +16,14 @@ pub const OPENROUTER_MODEL: &str = "~typesafe/jev-latest";
 pub const TYPESAFE_URL: &str = "https://api.typesafe.ai/v1/systemone";
 pub const TYPESAFE_MODEL: &str = "jev-latest";
 
-/// The picked option of a choice question and the probability the model gave it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Pick {
     pub label: String,
     pub confidence: f64,
 }
 
-/// Answers choice questions. Dropping the returned future cancels the request.
+/// Dropping the returned future cancels the request.
 pub trait Decider: Send + Sync {
-    /// @param state the text the question is about.
-    /// @param instructions the question.
-    /// @param options `(label, description)` pairs; the answer is one of the labels.
     fn choose<'a>(
         &'a self,
         state: &'a str,
@@ -36,7 +32,6 @@ pub trait Decider: Send + Sync {
     ) -> BoxFuture<'a, Result<Pick>>;
 }
 
-/// Client for the System One wire format (`POST {state, questions}` → `{answers}`).
 pub struct SystemOne {
     client: reqwest::Client,
     endpoint: String,
@@ -46,8 +41,7 @@ pub struct SystemOne {
 }
 
 impl SystemOne {
-    /// Builds the decision client from configuration, or `None` when no decision key is set
-    /// (decisions are then off). A localhost `decision_url` needs no key.
+    /// Returns `None` when no decision key is set, unless `decision_url` points to localhost.
     pub fn from_config(cfg: &Config) -> Result<Option<Self>> {
         let (default_url, default_model) = match cfg.decision_key_source {
             Some(KeySource::TypeSafe) => (TYPESAFE_URL, TYPESAFE_MODEL),
@@ -136,8 +130,6 @@ impl Decider for SystemOne {
     }
 }
 
-/// A deterministic decider for tests: replays queued answers (`Err` text for a failure) and
-/// records every state it was asked about.
 #[derive(Default)]
 pub struct ScriptedDecider {
     answers: Mutex<std::collections::VecDeque<Result<Pick, String>>>,
@@ -149,7 +141,6 @@ impl ScriptedDecider {
         Self { answers: Mutex::new(answers.into_iter().collect()), ..Default::default() }
     }
 
-    /// States of every question asked so far.
     pub fn states(&self) -> Vec<String> {
         self.states.lock().unwrap().clone()
     }

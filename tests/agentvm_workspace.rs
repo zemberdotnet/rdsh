@@ -248,8 +248,6 @@ async fn spot_preemption_fails_over_and_hydrates_flushed_snapshot() {
     };
     let ws = AgentVmWorkspace::new(cfg, None);
 
-    // 1. Worker 1 emits preempting + snapshot_flushed(snap-preempt-42) and exits mid-read.
-    //    AgentVmWorkspace should fail over to Worker 2, pull snap-preempt-42, and succeed transparently.
     let read_out = ws
         .read_file(Path::new("/workspace/work"), "demo.rs", None, None)
         .await
@@ -259,15 +257,12 @@ async fn spot_preemption_fails_over_and_hydrates_flushed_snapshot() {
     let cp = ws.take_pending_checkpoint().expect("expected flushed checkpoint");
     assert_eq!(cp.snapshot_id, "snap-preempt-42");
 
-    // 2. Worker 2 dies abruptly mid-exec.run (non-idempotent).
-    //    AgentVmWorkspace should fail over to Worker 3, hydrate snap-preempt-42, and report recovery error.
     let exec_err = ws
         .remote_exec(Path::new("/workspace/work"), "cargo test", Some(Duration::from_secs(5)), CancellationToken::new())
         .await
         .expect_err("non-idempotent exec must report interruption instead of silently re-running");
     assert!(exec_err.contains("snap-preempt-42"), "got: {exec_err}");
 
-    // 3. Subsequent exec on Worker 3 works cleanly.
     let exec_ok = ws
         .remote_exec(Path::new("/workspace/work"), "cargo test", Some(Duration::from_secs(5)), CancellationToken::new())
         .await

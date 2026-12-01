@@ -13,7 +13,6 @@ use tokio::process::Command;
 pub enum Kind {
     /// `diff --git`, `index`, `---`, `+++` and similar header lines.
     Meta,
-    /// `@@ -a,b +c,d @@`
     Hunk,
     Add,
     Del,
@@ -42,12 +41,10 @@ impl DiffLine {
     }
 }
 
-/// What the working-tree file is compared against.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum Base {
-    /// The last commit: uncommitted changes.
     #[default]
     Head,
     /// Where this branch left the remote's default branch (`origin/HEAD`, else `origin/main` or
@@ -71,13 +68,9 @@ impl Base {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(rename = "FileStatus"))]
 pub enum Status {
-    /// Tracked with changes against the base.
     Modified,
-    /// Not tracked by git; every line counts as added.
     Untracked,
-    /// Tracked and identical to the base.
     Clean,
-    /// Not inside a git work tree.
     NoRepo,
 }
 
@@ -85,7 +78,6 @@ pub enum Status {
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct FileDiff {
     pub path: PathBuf,
-    /// Path relative to the working directory when possible.
     pub rel: String,
     pub status: Status,
     pub diff: Vec<DiffLine>,
@@ -93,7 +85,6 @@ pub struct FileDiff {
     pub full: Vec<DiffLine>,
     pub added: usize,
     pub removed: usize,
-    /// Set when the file could not be read (binary, missing, permission, oversized).
     pub error: Option<String>,
     /// Branch compared against (`origin/main`) when the base is the default branch; `None`
     /// means HEAD, including when no default branch could be found.
@@ -134,17 +125,12 @@ async fn default_base(dir: &Path) -> Option<(String, String)> {
     Some((branch, fork))
 }
 
-/// Loads the diff and full views of `path` against HEAD.
-///
-/// @param cwd working directory (used for git and relative display paths).
-/// @param path file to show; need not be tracked.
-/// @returns both views; never fails, problems are reported in `error`.
+/// Never fails; file-read problems are reported in `FileDiff::error`.
 pub async fn load(cwd: &Path, path: &Path) -> FileDiff {
     load_against(cwd, path, Base::Head).await
 }
 
-/// Like [`load`], comparing against `base`. Without a default branch it falls back to HEAD and
-/// leaves `FileDiff::base` unset.
+/// Falls back to HEAD (leaving `FileDiff::base` unset) when no default branch exists.
 pub async fn load_against(cwd: &Path, path: &Path, base: Base) -> FileDiff {
     let rel = path.strip_prefix(cwd).unwrap_or(path).to_string_lossy().into_owned();
     let dir = match path.parent() {
@@ -226,7 +212,6 @@ pub async fn load_against(cwd: &Path, path: &Path, base: Base) -> FileDiff {
     FileDiff { path: path.to_owned(), rel, status, diff, full, added, removed, error, base: label }
 }
 
-/// Parses `git diff` output into typed lines with old/new line numbers.
 pub fn parse_unified(text: &str) -> Vec<DiffLine> {
     let mut out = Vec::new();
     let (mut old, mut new) = (0usize, 0usize);
@@ -276,7 +261,6 @@ pub fn parse_unified(text: &str) -> Vec<DiffLine> {
     out
 }
 
-/// Files with uncommitted changes (`git status --porcelain`), as (status, path) pairs.
 pub async fn changed_files(cwd: &Path) -> Vec<(String, String)> {
     let Some((true, text)) = git(cwd, &["status", "--porcelain=v1", "--untracked-files=all"]).await else {
         return Vec::new();
@@ -334,7 +318,6 @@ mod tests {
         assert!(std::process::Command::new("git").arg("-C").arg(root).args(["add", "hello.txt"]).output().unwrap().status.success());
         assert!(std::process::Command::new("git").arg("-C").arg(root).args(["commit", "-m", "init"]).output().unwrap().status.success());
 
-        // Modify the tracked file.
         std::fs::write(&tracked, "line1\nchanged\nadded\n").unwrap();
         let fd = load_against(root, &tracked, Base::Head).await;
         assert_eq!(fd.status, Status::Modified);
@@ -345,11 +328,9 @@ mod tests {
         let json = serde_json::to_value(&fd).unwrap();
         assert!(json.get("head_source").is_none(), "head_source should be dropped: {json}");
 
-        // changed_files reports the modification asynchronously.
         let changed = changed_files(root).await;
         assert_eq!(changed, vec![("M".to_owned(), "hello.txt".to_owned())]);
 
-        // Huge file (> 10 MiB) is rejected via metadata size cap before reading.
         let huge = root.join("huge.txt");
         let mut f = std::fs::File::create(&huge).unwrap();
         f.seek(SeekFrom::Start(MAX_FILE_BYTES)).unwrap();

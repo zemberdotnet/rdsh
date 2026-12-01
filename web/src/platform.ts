@@ -1,6 +1,3 @@
-// Typed platform adapter: isolates browser globals (`window`, `location`, `history`, `navigator`)
-// from `App` so state logic stays pure and trivially testable in Node.
-
 export interface DiagramError {
   title: string;
   message: string;
@@ -20,7 +17,6 @@ export interface Platform {
 
 const DRAFT_PREFIX = "rdsh:draft:";
 
-/** Browser-backed defaults with optional overrides for tests or embedding. */
 export function browserPlatform(overrides: Partial<Platform> = {}): Platform {
   return {
     openUrl: (url) => {

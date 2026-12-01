@@ -1,8 +1,5 @@
-// Vim word motions over the grid's rows of plain text (zero intermediate array allocations).
-
 export interface Pos { row: number; col: number }
 
-/** Either a plain string or a row object carrying a `text` string. */
 export type TextLine = string | { readonly text: string };
 
 const textAt = (lines: readonly TextLine[], row: number): string => {
@@ -10,10 +7,8 @@ const textAt = (lines: readonly TextLine[], row: number): string => {
   return item === undefined ? "" : typeof item === "string" ? item : item.text;
 };
 
-/** 0 blank, 1 word character, 2 punctuation; -1 past the end. */
 const kind = (ch: string | undefined) => (ch === undefined ? -1 : /\s/.test(ch) ? 0 : /\w/.test(ch) ? 1 : 2);
 
-/** `w`: start of the next word, across lines; an empty line is a stop. */
 export function wordForward(lines: readonly TextLine[], p: Pos): Pos {
   let { row, col } = p;
   let t = textAt(lines, row);
@@ -30,7 +25,6 @@ export function wordForward(lines: readonly TextLine[], p: Pos): Pos {
   }
 }
 
-/** `b`: start of the previous word. */
 export function wordBack(lines: readonly TextLine[], p: Pos): Pos {
   let { row, col } = p;
   let t = textAt(lines, row);
@@ -49,7 +43,6 @@ export function wordBack(lines: readonly TextLine[], p: Pos): Pos {
   return { row, col };
 }
 
-/** `e`: end of the current or next word. */
 export function wordEnd(lines: readonly TextLine[], p: Pos): Pos {
   let { row, col } = p;
   let t = textAt(lines, row);
@@ -67,7 +60,6 @@ export function wordEnd(lines: readonly TextLine[], p: Pos): Pos {
   return { row, col };
 }
 
-/** `}` / `{`: first row of the next entry, or the start of this (then the previous) entry. */
 export function entryJump<T, K = T>(
   items: readonly T[],
   row: number,
@@ -90,7 +82,6 @@ export function entryJump<T, K = T>(
   return i;
 }
 
-/** Plain-text search with smart case; returns matches as `[start, end)` columns. */
 export function matches(text: string, q: string): [number, number][] {
   if (!q) return [];
   const re = new RegExp(q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), q === q.toLowerCase() ? "gi" : "g");
@@ -100,7 +91,6 @@ export function matches(text: string, q: string): [number, number][] {
   return out;
 }
 
-/** Next match of `q` from `p` (exclusive), wrapping around; `wrapped` when it passed the end. */
 export function find(lines: readonly TextLine[], q: string, p: Pos, forward: boolean): { pos: Pos; wrapped: boolean } | null {
   const n = lines.length;
   if (!n) return null;

@@ -22,11 +22,6 @@ use crate::{
     sse::{self, SseFramer},
 };
 
-/// Retry policy for OpenAI Responses API and ChatGPT Codex backend:
-/// - 401 on a ChatGPT subscription (when not yet refreshed) -> [`RetryDecision::RefreshAndRetry`]
-/// - 429 containing `"usage_limit"` or `"usage limit"` -> [`RetryDecision::Abort`]
-/// - Other 429 / 5xx -> [`RetryDecision::Retry`] honoring `Retry-After`
-/// - Everything else -> [`RetryDecision::Abort`]
 pub struct OpenAiPolicy {
     is_chatgpt: AtomicBool,
     refreshed: AtomicBool,
@@ -84,7 +79,6 @@ pub struct OpenAi {
     idle_timeout: Duration,
 }
 
-/// Where one request goes and how it is authorized.
 struct Endpoint {
     url: String,
     bearer: String,
@@ -106,8 +100,6 @@ impl OpenAi {
         })
     }
 
-    /// The endpoint for the current login, refreshing a ChatGPT token that is stale (or, with
-    /// `rejected`, that the server just refused).
     async fn endpoint(&self, rejected: bool) -> Result<Endpoint> {
         let mut auth = self.auth.lock().await;
         if auth.is_none() && !self.from_env {
@@ -198,13 +190,10 @@ impl Provider for OpenAi {
     }
 }
 
-/// OpenAI's reasoning effort for `effort` on `model`. Some models cannot turn reasoning off and
-/// take their lowest level instead; the newest ones have `max` above `xhigh`.
 pub fn effort_level(model: &str, effort: Effort) -> &'static str {
     providers::openai_effort(model, effort)
 }
 
-/// The Responses request for `req`.
 pub fn request_body(req: &Request<'_>, model: &str) -> Value {
     let instructions = req
         .messages
@@ -241,9 +230,7 @@ fn wire_tools(tools: &[ToolSpec]) -> Vec<Value> {
         .collect()
 }
 
-/// Converts the conversation to Responses input items. The first system message goes in
-/// `instructions`; later ones become developer messages. Replayed reasoning is sent only for the
-/// current turn (after the latest user message), the way DeepSeek's reasoning is.
+/// The first system message is omitted because `request_body` sends it in `instructions`.
 pub fn wire_input(messages: &[Message]) -> Vec<Value> {
     let last_user = messages.iter().rposition(|m| matches!(m, Message::User { .. }));
     let text = |role: &str, kind: &str, t: &str| json!({"type": "message", "role": role, "content": [{"type": kind, "text": t}]});
@@ -279,7 +266,6 @@ pub fn wire_input(messages: &[Message]) -> Vec<Value> {
     out
 }
 
-/// Incremental parser for Responses server-sent events.
 #[derive(Default)]
 pub struct Accumulator {
     framer: SseFramer,
@@ -310,7 +296,6 @@ impl Accumulator {
         Ok(())
     }
 
-    /// Processes a single framed SSE `data:` payload. Returns `Ok(true)` when the response is done.
     pub fn handle_data(&mut self, data: &str, on_delta: DeltaSink<'_>) -> Result<bool> {
         self.event(data, on_delta)?;
         Ok(self.done)
@@ -517,7 +502,6 @@ mod tests {
 
     #[test]
     fn openai_policy_handles_refresh_usage_limit_and_retries() {
-        // ChatGPT subscription: first 401 refreshes, second 401 aborts.
         let sub = OpenAiPolicy::new(true);
         assert!(matches!(
             sub.classify_response(StatusCode::UNAUTHORIZED, &HeaderMap::new(), "expired"),
@@ -528,14 +512,12 @@ mod tests {
             RetryDecision::Abort(_)
         ));
 
-        // API key: 401 aborts immediately (no refresh).
         let api = OpenAiPolicy::new(false);
         assert!(matches!(
             api.classify_response(StatusCode::UNAUTHORIZED, &HeaderMap::new(), "invalid key"),
             RetryDecision::Abort(_)
         ));
 
-        // 429 with usage_limit or "usage limit" aborts without retry.
         assert!(matches!(
             api.classify_response(StatusCode::TOO_MANY_REQUESTS, &HeaderMap::new(), r#"{"error":"usage_limit_reached"}"#),
             RetryDecision::Abort(_)
@@ -545,7 +527,6 @@ mod tests {
             RetryDecision::Abort(_)
         ));
 
-        // Regular 429 / 5xx retries honoring Retry-After.
         let mut h = HeaderMap::new();
         h.insert("retry-after", HeaderValue::from_static("2"));
         assert!(matches!(

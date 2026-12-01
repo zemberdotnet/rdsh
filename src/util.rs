@@ -2,7 +2,6 @@
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
-/// Milliseconds since the Unix epoch; 0 if the clock is before the epoch.
 pub fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -24,17 +23,11 @@ pub fn civil_from_days(days: i64) -> (i64, u32, u32) {
     (if m <= 2 { y + 1 } else { y }, m, d)
 }
 
-/// Today's UTC date as `YYYY-MM-DD`.
 pub fn today() -> String {
     let (y, m, d) = civil_from_days((now_ms() / 86_400_000) as i64);
     format!("{y:04}-{m:02}-{d:02}")
 }
 
-/// Compares two dotted version strings numerically, e.g. `0.99.0 < 0.100.0 < 1.0 < 2.0`.
-///
-/// Components are parsed as unsigned integers, with a missing component treated as `0`. A
-/// leading `v` is ignored. Non-numeric components compare as 0 (the numeric part still wins),
-/// which keeps a version like `0.2.0-rc1` usable while remaining simple.
 pub fn compare_versions(a: &str, b: &str) -> std::cmp::Ordering {
     fn parts(s: &str) -> Vec<u64> {
         s.trim()
@@ -57,7 +50,6 @@ pub fn compare_versions(a: &str, b: &str) -> std::cmp::Ordering {
     std::cmp::Ordering::Equal
 }
 
-/// A sortable, collision-resistant session id: `YYYYMMDD-HHMMSS-xxxx` (UTC).
 pub fn new_session_id() -> String {
     let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
     let secs = now.as_secs() as i64;
@@ -72,7 +64,6 @@ pub fn new_session_id() -> String {
     )
 }
 
-/// Keeps the head and tail of `s` so that at most `max` characters remain, marking the cut.
 pub fn truncate_middle(s: String, max: usize) -> String {
     let total = s.chars().count();
     if total <= max {
@@ -90,7 +81,7 @@ pub fn truncate_middle(s: String, max: usize) -> String {
     )
 }
 
-/// Opens `url` in the desktop browser, ignoring failures (the caller prints the URL too).
+/// Failures are ignored because the caller prints the URL too.
 pub fn open_browser(url: &str) {
     let program = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
     let _ = std::process::Command::new(program)

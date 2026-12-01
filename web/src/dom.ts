@@ -1,5 +1,3 @@
-// Shared HTML escaping, safe HTML templating, and sweep-line range marking over styled segments.
-
 import type { Seg } from "./layout.ts";
 
 const ESC: Record<string, string> = {
@@ -10,7 +8,6 @@ const ESC: Record<string, string> = {
   "'": "&#39;",
 };
 
-/** Escapes text for safe interpolation into HTML text nodes and quoted attributes. */
 export function esc(s: string): string {
   return s.replace(/[&<>"']/g, (c) => ESC[c]);
 }
@@ -19,12 +16,10 @@ export interface RawHtml {
   readonly __rawHtml: string;
 }
 
-/** Marks an already-escaped HTML fragment for interpolation into `html` templates. */
 export function raw(s: string): RawHtml {
   return { __rawHtml: s };
 }
 
-/** Tagged template that escapes every interpolated value unless wrapped in `raw(...)`. */
 export function html(strings: TemplateStringsArray, ...values: unknown[]): string {
   let out = strings[0];
   for (let i = 0; i < values.length; i++) {
@@ -46,12 +41,8 @@ export interface ClassRange {
   readonly cls: string;
 }
 
-/**
- * Normalizes arbitrary ranges into sorted, non-overlapping spans. When two ranges overlap,
- * the earlier range in `ranges` takes precedence (matching visual-over-search highlight).
- */
+/** Earlier ranges take precedence on overlap (visual selection over search highlight). */
 function normalizeRanges(ranges: readonly ClassRange[]): ClassRange[] {
-  // Fast path: check if all ranges are valid, sorted, and non-overlapping.
   let sorted = true;
   let prevEnd = -Infinity;
   let validCount = 0;
@@ -68,7 +59,6 @@ function normalizeRanges(ranges: readonly ClassRange[]): ClassRange[] {
   if (validCount === 0) return [];
   if (sorted) return ranges as ClassRange[];
 
-  // General sweep-line over 2R endpoints: O(R log R).
   const events: { pos: number; idx: number; add: boolean }[] = [];
   for (let i = 0; i < ranges.length; i++) {
     const r = ranges[i];
@@ -107,10 +97,6 @@ function normalizeRanges(ranges: readonly ClassRange[]): ClassRange[] {
   return out;
 }
 
-/**
- * Splits `segs` at range boundaries and appends each range's class to covered slices,
- * preserving link targets. Runs in O(segs + ranges) for sorted ranges (O(segs + R log R) otherwise).
- */
 export function applyRanges(segs: readonly Seg[], ranges: readonly ClassRange[], offset = 0): Seg[] {
   if (!ranges.length || !segs.length) return segs as Seg[];
   const spans = normalizeRanges(ranges);

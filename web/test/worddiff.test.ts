@@ -15,7 +15,6 @@ test("the changed words of a replaced line are found", () => {
   const [a, b] = changedRanges(before, after);
   assert.deepEqual(a.map(([s, e]) => before.slice(s, e)), ["len", "1"]);
   assert.deepEqual(b.map(([s, e]) => after.slice(s, e)), ["count", "offset"]);
-  // A line rewritten nearly everywhere gets no second highlight.
   const ops = diffLines("alpha beta", "gamma delta");
   assert.equal(pairRanges(ops, (o) => (o.kind === "ctx" ? "other" : o.kind), (o) => o.text).size, 0);
 });

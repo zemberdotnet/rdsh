@@ -59,7 +59,6 @@ test("Welcome with changed asset_hash stashes draft and reloads; restored on reo
   const storage = new Map<string, string>();
   const h1 = createHarness(storage);
 
-  // Initial connect establishes asset_hash and opens session s1.
   h1.app.onServer({
     type: "welcome",
     version: "0.2.0",
@@ -77,7 +76,6 @@ test("Welcome with changed asset_hash stashes draft and reloads; restored on reo
 
   h1.prompt = "unsent work in progress";
 
-  // Reconnect with the SAME asset_hash must not reload.
   h1.app.onSocketClosed();
   h1.app.onServer({
     type: "welcome",
@@ -91,7 +89,6 @@ test("Welcome with changed asset_hash stashes draft and reloads; restored on reo
   });
   assert.equal(h1.reloads, 0, "same asset_hash does not reload");
 
-  // Reconnect with a CHANGED asset_hash stashes the prompt draft and calls platform.reload().
   h1.app.onSocketClosed();
   h1.app.onServer({
     type: "welcome",
@@ -106,7 +103,6 @@ test("Welcome with changed asset_hash stashes draft and reloads; restored on reo
   assert.equal(h1.reloads, 1);
   assert.equal(storage.get("local/s1"), "unsent work in progress");
 
-  // Fresh page after reload reads location hash, opens s1, and restores the stashed draft once.
   const h2 = createHarness(storage, h1.hash);
   h2.app.onServer({
     type: "welcome",
@@ -141,11 +137,9 @@ test("ReloadAssets stashes draft and triggers platform.reload()", () => {
   h.app.onServer({ type: "notice", host: 0, notice: { type: "opened", snapshot: makeSnapshot("s9") } });
   h.prompt = "live reload draft";
 
-  // Duplicate hash is ignored.
   h.app.onServer({ type: "reload_assets", asset_hash: "live-1" });
   assert.equal(h.reloads, 0);
 
-  // Changed hash stashes draft and reloads.
   h.app.onServer({ type: "reload_assets", asset_hash: "live-2" });
   assert.equal(h.reloads, 1);
   assert.equal(storage.get("local/s9"), "live reload draft");
@@ -169,24 +163,19 @@ test(":restart, :restart all, and :restart web emit the expected ClientMsg value
   h.app.onServer({ type: "notice", host: 0, notice: { type: "opened", snapshot: makeSnapshot("s-local") } });
   h.sent.splice(0);
 
-  // On local host: `:restart` restarts local hub + rdsh web.
   h.app.runCommand("restart");
   assert.deepEqual(h.sent.splice(0), [{ type: "restart", scope: "local" }]);
 
-  // `:restart all` restarts all hubs + rdsh web.
   h.app.runCommand("restart all");
   assert.deepEqual(h.sent.splice(0), [{ type: "restart", scope: "all" }]);
 
-  // `:restart web` restarts only rdsh web.
   h.app.runCommand("restart web");
   assert.deepEqual(h.sent.splice(0), [{ type: "restart", scope: "web" }]);
 
-  // Invalid argument reports usage without sending anything.
   h.app.runCommand("restart bogus");
   assert.deepEqual(h.sent, []);
   assert.equal(h.app.flashErr, true);
 
-  // Switch to a session on the remote host: `:restart` targets only the remote hub.
   h.app.pendingOpen = { host: 1, id: "s-remote" };
   h.app.onServer({ type: "notice", host: 1, notice: { type: "opened", snapshot: makeSnapshot("s-remote", "/srv") } });
   assert.equal(h.app.cur.host, 1);
@@ -195,7 +184,6 @@ test(":restart, :restart all, and :restart web emit the expected ClientMsg value
   h.app.runCommand("restart");
   assert.deepEqual(h.sent.splice(0), [{ type: "request", host: 1, request: { type: "restart" } }]);
 
-  // `restarting` with scope "web" reloads on the next Welcome even with unchanged asset_hash.
   h.prompt = "keep across web restart";
   h.app.onServer({ type: "restarting", scope: "web" });
   h.app.onSocketClosed();

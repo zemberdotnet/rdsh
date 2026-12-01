@@ -1,13 +1,6 @@
-// The form panel: an `ask` call's forms, one page at a time, docked above the prompt.
-//
-// Real inputs (so typing, pasting and IME work), styled to the grid. Keys: Tab / Shift-Tab
-// move between fields, Enter in a one-line field goes to the next, Ctrl-Enter goes to the next
-// form or submits, Ctrl-p goes back, Esc returns to the chat (the form stays until answered).
-
 import { esc } from "./dom.ts";
 import type { Answer, Ask, Field, Value } from "./proto.ts";
 
-/** Starting values from the fields' defaults. */
 export function initialValues(ask: Ask): Record<string, Value | undefined> {
   const v: Record<string, Value | undefined> = {};
   for (const f of ask.forms.flatMap((f) => f.fields)) {
@@ -17,7 +10,6 @@ export function initialValues(ask: Ask): Record<string, Value | undefined> {
   return v;
 }
 
-/** Why `value` cannot be sent for `field`, if it cannot. */
 export function problem(field: Field, value: Value | undefined): string | null {
   const empty = value === undefined || value === "" || (Array.isArray(value) && value.length === 0);
   if (empty) return field.required === false ? null : "needs an answer";
@@ -30,7 +22,6 @@ export function problem(field: Field, value: Value | undefined): string | null {
   return null;
 }
 
-/** The answer to send: values of the filled-in fields, by id. */
 export function collect(ask: Ask, values: Record<string, Value | undefined>): Answer {
   const out: Record<string, Value> = {};
   for (const f of ask.forms.flatMap((f) => f.fields)) {
@@ -48,14 +39,10 @@ export class FormPanel {
   private ask: Ask | null = null;
   private page = 0;
   private values: Record<string, Value | undefined> = {};
-  /** "Other" text of choice fields, by id. */
   private other: Record<string, string> = {};
   private sent = false;
-  /** The user answers; the page sends it. */
   onAnswer: (a: Answer) => void = () => {};
-  /** Esc, or "reply in words": back to the chat (`words` focuses the prompt). */
   onLeave: (words: boolean) => void = () => {};
-  /** A message for the status line. */
   onFlash: (s: string, err: boolean) => void = () => {};
 
   constructor(el: HTMLElement) {
@@ -69,7 +56,6 @@ export class FormPanel {
     });
   }
 
-  /** Shows `q`'s forms (or hides the panel). Leaves an open form alone, inputs and all. */
   sync(q: { callId: string; ask: Ask } | null) {
     if (!q) {
       this.id = this.ask = null;
@@ -96,7 +82,6 @@ export class FormPanel {
     return !!node && this.el.contains(node);
   }
 
-  /** Puts the cursor in the first field of this page that still needs an answer. */
   focus() {
     const f = this.ask?.forms[this.page];
     if (!f) return;
@@ -155,7 +140,6 @@ export class FormPanel {
     return `<div class="field" data-field="${esc(f.id)}"><div class="label">${esc(f.label)}${req}</div>${body}${f.help ? `<div class="help dim">${esc(f.help)}</div>` : ""}<div class="err"></div></div>`;
   }
 
-  /** Reads an input back into `values`. */
   private read(t: HTMLElement) {
     const box = t.closest(".field") as HTMLElement | null;
     const f = this.fieldById(box?.dataset.field);
@@ -168,7 +152,6 @@ export class FormPanel {
     } else {
       const otherBox = box.querySelector("input.other") as HTMLInputElement | null;
       if (otherBox) this.other[f.id] = otherBox.value.trim();
-      // Typing in "other" selects it.
       if (t === otherBox && otherBox.value.trim()) {
         const r = box.querySelector('input[value="\u0000other"]') as HTMLInputElement | null;
         if (r) r.checked = true;
@@ -184,7 +167,6 @@ export class FormPanel {
     return this.ask?.forms.flatMap((f) => f.fields).find((f) => f.id === id);
   }
 
-  /** Marks this page's problems; true when there are none. */
   private check(): boolean {
     let ok = true;
     for (const f of this.ask!.forms[this.page].fields) {
@@ -245,7 +227,6 @@ export class FormPanel {
       e.preventDefault();
       this.act("back");
     } else if (e.key === "Enter" && !(t instanceof HTMLTextAreaElement) && !(t instanceof HTMLButtonElement)) {
-      // Enter in a one-line field or on an option moves on; on the last field it submits.
       e.preventDefault();
       const all = [...this.el.querySelectorAll("input, textarea, button.primary")] as HTMLElement[];
       const next = all.slice(all.indexOf(t) + 1).find((x) => x.closest(".field") !== t.closest(".field") || x instanceof HTMLButtonElement);

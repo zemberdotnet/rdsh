@@ -9,9 +9,6 @@ use crate::{
     tools::{jobs, summarize},
 };
 
-/// Runs `prompt` as a single turn; Ctrl-C interrupts it.
-///
-/// @returns process exit code: 0 on success, 1 on error, 130 when interrupted.
 pub async fn run(mut agent: Agent, prompt: String) -> i32 {
     if let Some(id) = agent.session_id() {
         eprintln!("session {id}");

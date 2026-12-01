@@ -38,7 +38,6 @@ pub fn is_note(text: &str) -> bool {
     text.starts_with(NOTE_TAG)
 }
 
-/// The note without its tags, for display.
 pub fn note_body(text: &str) -> &str {
     text.strip_prefix(NOTE_TAG).and_then(|t| t.strip_suffix(NOTE_END)).unwrap_or(text).trim()
 }
@@ -54,7 +53,6 @@ pub struct Capture {
 
 pub type SharedCapture = Arc<Mutex<Capture>>;
 
-/// Copies `stream` into `capture` (`err` picks stderr) until it closes.
 pub fn read_into<R: tokio::io::AsyncRead + Unpin + Send + 'static>(
     mut stream: R,
     capture: SharedCapture,
@@ -107,7 +105,6 @@ struct Job {
     reported: bool,
 }
 
-/// The background jobs of one session.
 pub struct Jobs {
     dir: PathBuf,
     next_id: AtomicU32,
@@ -115,7 +112,6 @@ pub struct Jobs {
     finished: Notify,
 }
 
-/// A running child process handed over to [`Jobs::adopt`].
 pub struct RunningCommand {
     pub command: String,
     pub started: Instant,
@@ -262,7 +258,6 @@ impl Jobs {
         lines
     }
 
-    /// One line naming the jobs still running and for how long, or None when none are.
     pub fn running_line(&self) -> Option<String> {
         let table = self.table();
         let running: Vec<String> = table
@@ -273,7 +268,6 @@ impl Jobs {
         (!running.is_empty()).then(|| format!("Still running: {}", running.join(", ")))
     }
 
-    /// The note for the start of a turn, or None when there is nothing to say.
     pub async fn turn_note(&self) -> Option<String> {
         let mut lines = self.take_finished().await;
         if let Some(r) = self.running_line() {
@@ -282,12 +276,10 @@ impl Jobs {
         note(lines)
     }
 
-    /// The note for jobs that finished mid-turn, or None.
     pub async fn finished_note(&self) -> Option<String> {
         note(self.take_finished().await)
     }
 
-    /// Kills every running job (the session is going away).
     pub fn kill_all(&self) {
         for j in self.table().iter_mut().filter(|j| j.end.is_none()) {
             j.killed = true;
@@ -342,7 +334,6 @@ fn note(lines: Vec<String>) -> Option<String> {
     (!lines.is_empty()).then(|| format!("{NOTE_TAG}\n{}\n{NOTE_END}", lines.join("\n")))
 }
 
-/// First line of a command, shortened for notes.
 fn short(command: &str) -> String {
     let first = command.lines().next().unwrap_or("").trim();
     if first.chars().count() > 60 || command.trim().lines().count() > 1 {
@@ -362,7 +353,6 @@ pub fn clock(d: Duration) -> String {
     }
 }
 
-/// The last lines of a log, at most `TAIL_CHARS`.
 async fn tail(log: &Path) -> String {
     let Ok(mut f) = File::open(log).await else { return String::new() };
     let len = f.metadata().await.map(|m| m.len()).unwrap_or(0);
@@ -389,7 +379,6 @@ enum JobBackend {
     Remote(Arc<dyn crate::workspace::Workspace>),
 }
 
-/// `job_output`: a background job's status and the output it wrote since the last check.
 pub struct JobOutput {
     backend: JobBackend,
 }
@@ -436,7 +425,6 @@ impl Tool for JobOutput {
     }
 }
 
-/// `job_kill`: stops a background job and everything it started.
 pub struct JobKill {
     backend: JobBackend,
 }

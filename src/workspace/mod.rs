@@ -31,7 +31,6 @@ pub enum WorkspaceConfig {
 }
 
 impl WorkspaceConfig {
-    /// True when this workspace executes remotely/isolated rather than on the host OS.
     pub fn is_remote(&self) -> bool {
         !matches!(self, Self::Local)
     }
@@ -45,7 +44,6 @@ impl WorkspaceConfig {
     }
 }
 
-/// Instantiates the concrete [`Workspace`] implementation for the configured backend.
 pub fn build(
     cfg: Option<&WorkspaceConfig>,
     default_ssh_program: &str,
@@ -63,7 +61,6 @@ pub fn build(
     }
 }
 
-/// Applies `--vm*` CLI overrides onto the generic [`WorkspaceConfig`] slot.
 pub fn apply_vm_args(
     workspace: &mut Option<WorkspaceConfig>,
     default_ssh_program: &str,
@@ -93,7 +90,6 @@ pub fn apply_vm_args(
     *workspace = Some(WorkspaceConfig::Agentvm(cfg));
 }
 
-/// Snapshot durability tier for remote workspaces.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CheckpointTier {
@@ -119,7 +115,6 @@ pub struct WorkspaceCheckpoint {
     pub worker: String,
 }
 
-/// Result of a foreground shell command executed on a remote workspace.
 #[derive(Clone, Debug)]
 pub struct RemoteExecOutput {
     pub stdout: String,
@@ -128,16 +123,13 @@ pub struct RemoteExecOutput {
     pub timed_out: bool,
 }
 
-/// Result of starting a background job on a remote workspace.
 #[derive(Clone, Debug)]
 pub struct RemoteJobStarted {
     pub id: u32,
     pub log_path: String,
 }
 
-/// Abstract workspace backend behind file, search, shell, and background-job tools.
 pub trait Workspace: Send + Sync {
-    /// True when backed by a remote/isolated worker (e.g. `agentvm` microVM) rather than host OS.
     fn is_remote(&self) -> bool {
         false
     }
@@ -236,7 +228,6 @@ pub trait Workspace: Send + Sync {
     }
 }
 
-/// Default local-host workspace using direct filesystem & `ignore` walker calls.
 pub struct LocalWorkspace;
 
 const DEFAULT_READ_LIMIT: u64 = 2000;

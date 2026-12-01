@@ -23,7 +23,6 @@ pub const OPENAI_MODELS: [&str; 10] = [
     "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna",
 ];
 
-/// Supported LLM provider backends.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProviderKind {
     DeepSeek,
@@ -31,7 +30,6 @@ pub enum ProviderKind {
 }
 
 impl ProviderKind {
-    /// Classifies `model`, accounting for user-configured `openai_models`.
     pub fn for_model(model: &str, openai_models: &[String]) -> Self {
         if is_openai(model) || openai_models.iter().any(|m| m == model) {
             Self::OpenAi
@@ -40,7 +38,6 @@ impl ProviderKind {
         }
     }
 
-    /// Maps a `rdsh login`/`rdsh logout` provider name to its backend.
     pub fn from_login_name(name: &str) -> Option<Self> {
         match name {
             "deepseek" => Some(Self::DeepSeek),
@@ -49,7 +46,6 @@ impl ProviderKind {
         }
     }
 
-    /// Default model id for this provider.
     pub fn default_model(self) -> &'static str {
         match self {
             Self::DeepSeek => DEEPSEEK_DEFAULT_MODEL,
@@ -57,7 +53,6 @@ impl ProviderKind {
         }
     }
 
-    /// Built-in models offered in the picker for this provider.
     pub fn builtin_models(self) -> &'static [&'static str] {
         match self {
             Self::DeepSeek => &DEEPSEEK_MODELS,
@@ -65,8 +60,6 @@ impl ProviderKind {
         }
     }
 
-    /// Maps a provider-neutral [`Effort`] to the wire reasoning-effort label for `model`.
-    /// Returns `None` when thinking is disabled (DeepSeek `Effort::Off`).
     pub fn effort_level(self, model: &str, effort: Effort) -> Option<&'static str> {
         match self {
             Self::DeepSeek => deepseek_effort(effort),
@@ -75,14 +68,12 @@ impl ProviderKind {
     }
 }
 
-/// Whether `model` names a built-in OpenAI model id.
 pub fn is_openai(model: &str) -> bool {
     model.starts_with("gpt-")
         || model.starts_with("codex-")
         || (model.starts_with('o') && model[1..].starts_with(|c: char| c.is_ascii_digit()))
 }
 
-/// DeepSeek reasoning effort label; `None` means thinking is disabled.
 pub fn deepseek_effort(effort: Effort) -> Option<&'static str> {
     match effort {
         Effort::Off => None,
@@ -107,8 +98,6 @@ pub fn openai_effort(model: &str, effort: Effort) -> &'static str {
     }
 }
 
-/// Picks the default model when neither config nor environment names one: the last login's model
-/// if its provider still has credentials, else whichever provider does.
 pub fn resolve_default_model(
     has_deepseek: bool,
     has_openai: bool,
@@ -126,8 +115,6 @@ pub fn resolve_default_model(
     }
 }
 
-/// Builds the `:model` picker list from the providers that have credentials, always including
-/// `active_model`.
 pub fn resolve_model_list(
     has_deepseek: bool,
     has_openai: bool,
@@ -152,7 +139,6 @@ pub struct Router {
     model: String,
     deepseek: DeepSeek,
     openai: OpenAi,
-    /// Extra ids routed to OpenAI (`openai_models` in the config).
     openai_models: Vec<String>,
 }
 
@@ -176,7 +162,6 @@ impl Provider for Router {
     }
 }
 
-/// Builds the provider for `cfg`; fails up front when nothing can serve the default model.
 /// Both backends are always wired symmetrically so a login made while the hub runs takes effect
 /// without a restart.
 pub fn build(cfg: &Config) -> Result<Arc<dyn Provider>> {

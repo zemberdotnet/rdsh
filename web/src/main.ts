@@ -1,5 +1,3 @@
-// Boot: the WebSocket to `rdsh web`, DOM events, timers, Platform wiring, unified keyboard dispatch.
-
 import { App } from "./app.ts";
 import { ChoiceMenu } from "./choice-menu.ts";
 import { keyName, Keys } from "./keys.ts";
@@ -45,8 +43,6 @@ const app = new App(
 const view = new View(app);
 const keys = new Keys(app, view, input);
 
-// ------------------------------------------------------------------ connection
-
 let backoff = 200;
 function connect() {
   const proto = location.protocol === "https:" ? "wss:" : "ws:";
@@ -71,12 +67,9 @@ function connect() {
   };
 }
 
-// ------------------------------------------------------------------ unified keyboard dispatch
-
 function dispatchKeydown(e: KeyboardEvent) {
   const mode = app.modeState.kind;
   if (mode === "insert" && document.activeElement === input) {
-    // An open completion menu takes Tab, arrows, Ctrl-n/p, Enter and Escape first.
     if (pathMenu.handle(e) || keys.insertKey(e)) {
       e.preventDefault();
       redraw();
@@ -84,7 +77,6 @@ function dispatchKeydown(e: KeyboardEvent) {
     return;
   }
   if (mode === "comment" && document.activeElement === commentInput) {
-    // The review comment editor: Enter saves, Shift-Enter is a newline, Ctrl-Enter saves and sends, Esc cancels.
     if (e.key === "Escape") app.closeComment();
     else if (e.key === "Enter" && !e.shiftKey && !e.altKey) {
       app.saveComment(commentInput.value);
@@ -124,9 +116,7 @@ input.addEventListener("blur", () => {
   }
 });
 
-// Messages from diagram frames. Only our frames count, and they only ever get to focus their
-// diagram, put a picked item in the prompt (never send it), or leave with Escape and the window
-// keys. A script can post anything, so nothing here may type, send or run a command.
+// Untrusted diagram scripts can post arbitrary messages, so never allow typing, sending, or commands.
 const FRAME_KEYS = /^(Escape|C-Space|C-w)$/;
 window.addEventListener("message", (ev) => {
   const k = view.frames.keyOf(ev.source);
@@ -160,8 +150,6 @@ window.addEventListener("message", (ev) => {
 
 view.frames.onChange = redraw;
 
-// ------------------------------------------------------------------ mouse
-
 railEl.addEventListener("mousedown", (ev) => {
   const row = (ev.target as HTMLElement).closest(".row[data-i]") as HTMLElement | null;
   if (!row) return;
@@ -192,7 +180,6 @@ main.addEventListener("mousedown", (ev) => {
   c.col = Math.max(0, raw);
   c.want = c.col;
   c.follow = false;
-  // A click on a link opens it; one on a gutter marker folds or unfolds, like Tab.
   const href = raw >= 0 ? linkAt(app.rows[c.row], raw) : undefined;
   if (href) app.openHref(href);
   else if (raw < 0 && app.rows[c.row]?.g[0].trim()) keys.fold();
@@ -210,9 +197,6 @@ main.addEventListener("wheel", (ev) => {
   redraw();
 }, { passive: false });
 
-// ------------------------------------------------------------------ timers and boot
-
-// Watchdog for diagram frames.
 setInterval(() => view.frames.watch(), 1000);
 
 setInterval(() => {
@@ -233,8 +217,6 @@ view.frames.onError = (title) => {
   redraw();
 };
 
-// ------------------------------------------------------------------ forms (`ask`)
-
 const form = view.form;
 form.onAnswer = (a) => { app.answer(a); redraw(); };
 form.onFlash = (s, err) => { app.setFlash(s, err); redraw(); };
@@ -243,7 +225,6 @@ form.onLeave = (words) => {
   if (words) keys.startInsert();
   redraw();
 };
-// The mode follows the focus: in the panel it is FORM, anywhere else it is not.
 formEl.addEventListener("focusin", () => {
   if (app.mode !== "form") {
     app.focusRail(false);
@@ -257,7 +238,6 @@ formEl.addEventListener("focusout", (e) => {
     redraw();
   }
 });
-// A new question takes the focus unless you are typing or busy elsewhere.
 view.onQuestion = () => {
   if (app.mode === "normal" && !app.railFocus) setTimeout(() => form.focus(), 0);
   else app.setFlash("the agent asks something — Esc, then i to answer");

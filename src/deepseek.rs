@@ -18,8 +18,6 @@ use crate::{
 /// Upper bound on `tool_calls[].index` accepted from a stream, preventing OOM on malformed JSON.
 pub const MAX_TOOL_CALLS: usize = 256;
 
-/// Retry policy for DeepSeek and OpenAI-compatible chat-completions endpoints:
-/// retries 429 and 5xx honoring `Retry-After`, aborts on all other HTTP statuses.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct DeepSeekPolicy;
 
@@ -47,8 +45,6 @@ pub struct DeepSeek {
 }
 
 impl DeepSeek {
-    /// Builds a provider from configuration. Missing credentials are tolerated at construction
-    /// time and lazily reloaded from disk on first request when not supplied via environment.
     pub fn new(cfg: &Config) -> Result<Self> {
         Ok(Self {
             client: http::shared_client()?,
@@ -104,8 +100,6 @@ impl Provider for DeepSeek {
     }
 }
 
-/// Converts messages to OpenAI chat-completions JSON.
-///
 /// Reasoning is echoed back only for assistant messages after the latest user message:
 /// DeepSeek thinking mode requires it during a tool loop and ignores older reasoning. Those
 /// messages always carry the field, empty when the model skipped thinking, since a tool call
@@ -144,7 +138,6 @@ pub fn wire_messages(messages: &[Message]) -> Vec<Value> {
         .collect()
 }
 
-/// Converts tool specifications to OpenAI chat-completions JSON.
 pub fn wire_tools(tools: &[ToolSpec]) -> Vec<Value> {
     tools
         .iter()
@@ -155,7 +148,6 @@ pub fn wire_tools(tools: &[ToolSpec]) -> Vec<Value> {
         .collect()
 }
 
-/// Sets DeepSeek's thinking switch and, when thinking, its effort.
 fn apply_effort(body: &mut Value, effort: Effort) {
     match providers::deepseek_effort(effort) {
         None => body["thinking"] = json!({"type": "disabled"}),
@@ -173,7 +165,6 @@ struct PartialCall {
     arguments: String,
 }
 
-/// Incremental parser for OpenAI-style chat-completions server-sent events.
 #[derive(Default)]
 pub struct SseAccumulator {
     framer: SseFramer,
@@ -187,7 +178,6 @@ pub struct SseAccumulator {
 }
 
 impl SseAccumulator {
-    /// Consumes a chunk of bytes, emitting deltas for every complete event line.
     pub fn feed(&mut self, chunk: &[u8], on_delta: DeltaSink<'_>) -> Result<()> {
         let mut framer = std::mem::take(&mut self.framer);
         let res = framer.feed(chunk, |data| self.handle_data(data, on_delta));
@@ -196,7 +186,6 @@ impl SseAccumulator {
         Ok(())
     }
 
-    /// Flushes any trailing buffered line without a terminating `\n` at EOF.
     pub fn flush(&mut self, on_delta: DeltaSink<'_>) -> Result<()> {
         let mut framer = std::mem::take(&mut self.framer);
         let res = framer.finish(|data| self.handle_data(data, on_delta));
@@ -205,7 +194,7 @@ impl SseAccumulator {
         Ok(())
     }
 
-    /// Processes a single framed SSE `data:` payload. Returns `Ok(true)` on `[DONE]`.
+    /// Returns `Ok(true)` on `[DONE]`.
     pub fn handle_data(&mut self, data: &str, on_delta: DeltaSink<'_>) -> Result<bool> {
         if data == "[DONE]" {
             self.done = true;
@@ -276,7 +265,6 @@ impl SseAccumulator {
         Ok(false)
     }
 
-    /// Assembles the final assistant message.
     pub fn finish(self) -> Result<Completion> {
         if !self.received {
             bail!("model stream ended without any data");
@@ -397,14 +385,12 @@ mod tests {
     fn rejects_unbounded_tool_call_index() {
         let sink = |_d: Delta| {};
         let mut acc = SseAccumulator::default();
-        // Index 255 (the highest permitted) succeeds.
         acc.feed(
             b"data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":255,\"id\":\"ok\",\"function\":{\"name\":\"bash\",\"arguments\":\"{}\"}}]}}]}\n",
             &sink,
         )
         .unwrap();
 
-        // Index 256 is rejected.
         let mut acc = SseAccumulator::default();
         let err = acc
             .feed(
@@ -414,7 +400,6 @@ mod tests {
             .unwrap_err();
         assert!(err.to_string().contains("exceeds limit"), "{err}");
 
-        // Huge index cannot OOM.
         let mut acc = SseAccumulator::default();
         let err = acc
             .feed(

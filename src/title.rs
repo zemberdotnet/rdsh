@@ -18,7 +18,6 @@ const INSTRUCTIONS: &str = "You name coding sessions. Reply with a 2 to 5 word t
      message: lowercase, no quotes, no trailing punctuation, nothing else. Examples: fix markdown rendering; \
      add session sidebar; explain config loading.";
 
-/// Writes titles with the main model.
 pub struct Titler {
     provider: Arc<dyn Provider>,
 }
@@ -28,9 +27,6 @@ impl Titler {
         Self { provider }
     }
 
-    /// Asks the model for a title for a session that starts with `first_message`.
-    ///
-    /// @returns the cleaned title; errors when the model fails or answers with nothing usable.
     pub async fn title(&self, first_message: &str) -> Result<String> {
         let input: String = first_message.chars().take(MAX_INPUT_CHARS).collect();
         let messages = [Message::System { content: INSTRUCTIONS.into() }, Message::user(input)];
@@ -45,7 +41,6 @@ impl Titler {
     }
 }
 
-/// First line, without quotes, markup or trailing punctuation, capped in words and characters.
 pub fn clean(raw: &str) -> String {
     let line = raw.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("");
     let line = line.strip_prefix("Title:").or_else(|| line.strip_prefix("title:")).unwrap_or(line);
@@ -64,12 +59,10 @@ pub fn clean(raw: &str) -> String {
     out.trim_end_matches(['.', '!', '?', ',', ':', ';', '\'']).to_owned()
 }
 
-/// The title file for the trace at `trace_path`.
 pub fn path_for(trace_path: &Path) -> std::path::PathBuf {
     trace_path.with_extension("title")
 }
 
-/// Reads a session's title, if one was written.
 pub fn read(trace_path: &Path) -> Option<String> {
     let t = std::fs::read_to_string(path_for(trace_path)).ok()?;
     let t = t.trim();

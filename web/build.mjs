@@ -1,6 +1,4 @@
-// Bundles the page (src/main.ts → dist/app.js) and the diagram frame's bootstrap (src/frame.ts →
-// dist/frame.js), and copies the HTML, the stylesheet, D3 and the fonts next to them. The rdsh binary
-// embeds dist/, so commit it after changing src/.
+// The rdsh binary embeds dist/, so commit it after changing src/.
 import * as esbuild from "esbuild";
 import { copyFile, cp, mkdir } from "node:fs/promises";
 

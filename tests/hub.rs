@@ -30,7 +30,6 @@ fn options(provider: Arc<dyn Provider>, cwd: &Path, t: trace::Trace) -> AgentOpt
     }
 }
 
-/// A hub whose agents answer from `provider`, with traces in `dir`. Counts factory calls.
 fn hub(provider: Arc<dyn Provider>, dir: PathBuf, builds: Arc<AtomicUsize>) -> Hub {
     let n = Arc::new(AtomicUsize::new(0));
     let d = dir.clone();
@@ -56,7 +55,6 @@ async fn next(rx: &mut Receiver<Notice>) -> Notice {
     tokio::time::timeout(Duration::from_secs(5), rx.recv()).await.expect("notice in time").expect("hub alive")
 }
 
-/// Skips `Sessions` and `Hello` notices.
 async fn next_non_list(rx: &mut Receiver<Notice>) -> Notice {
     loop {
         match next(rx).await {
@@ -66,7 +64,6 @@ async fn next_non_list(rx: &mut Receiver<Notice>) -> Notice {
     }
 }
 
-/// Collects one session's events until its `TurnEnd`.
 async fn turn_events(rx: &mut Receiver<Notice>) -> Vec<AgentEvent> {
     let mut out = Vec::new();
     loop {
@@ -101,7 +98,6 @@ async fn two_clients_see_the_same_session_and_a_late_joiner_misses_nothing() {
     let id = snapshot.session_id.clone();
     assert_eq!(id, "s1");
 
-    // A starts a turn; B joins while the model is still thinking.
     a_tx.send(Request::Send { session_id: id.clone(), text: "hello".into(), effort: Effort::Low, model: None, diagrams: false }).unwrap();
     let Notice::Event { event: AgentEvent::TurnStarted { .. }, .. } = next_non_list(&mut a_rx).await else { panic!() };
     b_tx.send(Request::Open { session_id: id.clone() }).unwrap();
@@ -111,7 +107,6 @@ async fn two_clients_see_the_same_session_and_a_late_joiner_misses_nothing() {
 
     let a_rest = turn_events(&mut a_rx).await;
     let b_rest = turn_events(&mut b_rx).await;
-    // Snapshot + live events for B cover exactly what A saw after TurnStarted.
     let mut b_all = late.turn.clone();
     b_all.extend(b_rest);
     let mut a_all = vec![AgentEvent::TurnStarted { text: "hello".into() }];
@@ -119,7 +114,6 @@ async fn two_clients_see_the_same_session_and_a_late_joiner_misses_nothing() {
     assert_eq!(kinds(&a_all), kinds(&b_all));
     assert!(b_all.iter().any(|e| matches!(e, AgentEvent::TextDelta(t) if t == "first answer")));
 
-    // Either client can drive the session; both see the turn.
     b_tx.send(Request::Send { session_id: id.clone(), text: "again".into(), effort: Effort::Off, model: None, diagrams: false }).unwrap();
     let a2 = turn_events(&mut a_rx).await;
     let b2 = turn_events(&mut b_rx).await;
@@ -140,14 +134,11 @@ async fn untouched_sessions_stay_out_of_the_rail_until_the_first_message() {
     tx.send(Request::New { cwd: None }).unwrap();
     let Notice::Opened { snapshot } = next_non_list(&mut rx).await else { panic!() };
     let id = snapshot.session_id;
-    // The `Sessions` notice that follows `New` leaves the untouched session out of the rail.
     let Notice::Sessions { recorded, open, .. } = next(&mut rx).await else { panic!() };
     assert!(open.contains(&id));
     assert!(!recorded.iter().any(|s| s.id == id), "an empty session is not listed");
     assert!(dir.path().join(format!("{id}.jsonl")).exists(), "its trace is kept until the hub exits");
 
-    // Sending the first message makes it a rail row immediately, titled from the text while
-    // the trace still only has its `session_start` record.
     let send = Request::Send { session_id: id.clone(), text: "hello".into(), effort: Effort::High, model: None, diagrams: false };
     tx.send(send).unwrap();
     let mut row = None;
@@ -197,10 +188,8 @@ async fn sessions_keep_running_without_viewers_and_resume_on_open() {
     tx.send(Request::New { cwd: None }).unwrap();
     let Notice::Opened { snapshot } = next_non_list(&mut rx).await else { panic!() };
     let id = snapshot.session_id;
-    // Stop watching, then send: the turn still runs.
     tx.send(Request::Close { session_id: id.clone() }).unwrap();
     tx.send(Request::Send { session_id: id.clone(), text: "work".into(), effort: Effort::High, model: None, diagrams: false }).unwrap();
-    // Wait until the hub reports the session idle again.
     let mut saw_running = false;
     loop {
         if let Notice::Sessions { running, recorded, .. } = next(&mut rx).await {
@@ -215,7 +204,6 @@ async fn sessions_keep_running_without_viewers_and_resume_on_open() {
     let Notice::Opened { snapshot } = next_non_list(&mut rx).await else { panic!() };
     assert!(snapshot.history.iter().any(|m| matches!(m.as_ref(), Message::Assistant { content, .. } if content == "done unattended")));
 
-    // A fresh hub (a restart) resumes the recorded session from its trace when opened.
     drop(tx);
     let hub2 = hub(provider, dir.path().to_path_buf(), builds.clone());
     let (tx2, mut rx2) = hub2.connect();
@@ -251,7 +239,6 @@ async fn a_model_picked_for_a_turn_sticks_and_is_traced() {
     turn_events(&mut rx).await;
     send("b", Some("pro"));
     turn_events(&mut rx).await;
-    // A turn that names no model keeps the one picked last.
     send("c", None);
     turn_events(&mut rx).await;
     assert_eq!(provider.models(), [None, Some("pro".into()), Some("pro".into())]);
@@ -380,7 +367,6 @@ async fn a_job_finishing_while_idle_starts_a_turn_and_keeps_the_hub_busy() {
     let Notice::Opened { snapshot } = next_non_list(&mut rx).await else { panic!() };
     tx.send(Request::Send { session_id: snapshot.session_id, text: "build".into(), effort: Effort::Low, model: None, diagrams: false }).unwrap();
     turn_events(&mut rx).await;
-    // The turn is over but the job runs: the hub must not shut down as idle.
     assert!(hub.busy());
     let evs = turn_events(&mut rx).await;
     let Some(AgentEvent::TurnStarted { text }) = evs.first() else { panic!("{evs:?}") };
@@ -389,7 +375,6 @@ async fn a_job_finishing_while_idle_starts_a_turn_and_keeps_the_hub_busy() {
     assert!(!hub.busy());
 }
 
-/// Waits for a session event matching `f`, skipping the rest.
 async fn event_where(rx: &mut Receiver<Notice>, f: impl Fn(&AgentEvent) -> bool) -> AgentEvent {
     loop {
         if let Notice::Event { event, .. } = next_non_list(rx).await
@@ -437,7 +422,6 @@ async fn ask_waits_for_a_client_and_the_first_answer_wins() {
     assert!(matches!(next_non_list(&mut b_rx).await, Notice::Opened { .. }));
     a.send(Request::Send { session_id: id.clone(), text: "open a PR".into(), effort: Effort::High, model: None, diagrams: false }).unwrap();
 
-    // Both clients see the question; a client joining now sees it in the snapshot.
     let q = event_where(&mut a_rx, |e| matches!(e, AgentEvent::Question { .. })).await;
     let AgentEvent::Question { call_id, ask } = q else { unreachable!() };
     assert_eq!((call_id.as_str(), ask.forms[0].fields.len()), ("q1", 2));
@@ -447,7 +431,6 @@ async fn ask_waits_for_a_client_and_the_first_answer_wins() {
     let Notice::Opened { snapshot } = next_non_list(&mut c_rx).await else { panic!("opened") };
     assert!(snapshot.turn.iter().any(|e| matches!(e, AgentEvent::Question { .. })));
 
-    // The model was offered `ask` because hub sessions can answer.
     assert!(provider.requests().len() == 1);
 
     let mut values = serde_json::Map::new();
@@ -458,7 +441,6 @@ async fn ask_waits_for_a_client_and_the_first_answer_wins() {
     assert!(matches!(ans, AgentEvent::Answered { call_id, .. } if call_id == "q1"));
     event_where(&mut a_rx, |e| matches!(e, AgentEvent::TurnEnd { .. })).await;
 
-    // A late answer from another client is refused.
     a.send(Request::Answer { session_id: id.clone(), question_id: "q1".into(), answer: Answer::Dismissed }).unwrap();
     assert!(matches!(next_non_list(&mut a_rx).await, Notice::Error { .. }));
 
@@ -471,7 +453,6 @@ async fn ask_waits_for_a_client_and_the_first_answer_wins() {
     assert!(result.contains("title: \"Fix rail counts\"") && result.contains("draft: false"), "{result}");
 }
 
-/// Holds each model response until the test explicitly releases the active turn.
 struct GatedProvider {
     scripted: Arc<ScriptedProvider>,
     permits: Semaphore,
@@ -567,7 +548,7 @@ async fn clients_share_queue_edits_and_pending_turns_drain_in_order() {
 
     pending[0].text = "edited".into();
     for _ in 0..2 {
-        // An identical replacement is accepted too. Only B gets the reply, both get the queue.
+        // An identical replacement is accepted too.
         b.send(edit(edited_id, "edited")).unwrap();
         assert_edit_reply(&mut b_rx, &id, edited_id, true).await;
         assert_eq!(queue_notice(&mut a_rx, &id).await, pending);
@@ -680,7 +661,6 @@ async fn running_the_queue_now_merges_it_and_interrupts_the_turn() {
     tx.send(send("second")).unwrap();
     tx.send(send("third")).unwrap();
     tx.send(Request::RunQueuedNow { session_id: id.clone() }).unwrap();
-    // The first turn ends interrupted, then one turn carries both waiting messages.
     let evs = turn_events(&mut rx).await;
     assert!(matches!(evs.last(), Some(AgentEvent::TurnEnd { cancelled: true, .. })), "{evs:?}");
     let evs = turn_events(&mut rx).await;
@@ -759,13 +739,10 @@ async fn turn_boundaries_share_history_arcs_and_index_updates_without_disk_resca
     tx.send(Request::Send { session_id: id.clone(), text: "one".into(), effort: Effort::High, model: None, diagrams: false }).unwrap();
     turn_events(&mut rx).await;
 
-    // Wait for idle Sessions broadcast after turn 1, then take a snapshot.
     tx.send(Request::Open { session_id: id.clone() }).unwrap();
     let Notice::Opened { snapshot: s1 } = next_non_list(&mut rx).await else { panic!() };
     assert!(s1.history.len() >= 3);
 
-    // Drop a brand-new trace file directly on disk; turn 2's broadcast_sessions should NOT
-    // scan disk (so the external file stays unseen until Request::List).
     let mut external = trace::Trace::create(dir.path(), "external-session", "scripted", dir.path(), None).unwrap();
     external.record(trace::TraceEvent::Message { message: Message::user("from outside") }).unwrap();
     drop(external);
@@ -773,7 +750,6 @@ async fn turn_boundaries_share_history_arcs_and_index_updates_without_disk_resca
     tx.send(Request::Send { session_id: id.clone(), text: "two".into(), effort: Effort::High, model: None, diagrams: false }).unwrap();
     turn_events(&mut rx).await;
 
-    // Wait for the post-turn Sessions broadcast.
     let mut saw_external_on_turn = false;
     loop {
         if let Notice::Sessions { recorded, running, .. } = next(&mut rx).await {
@@ -787,7 +763,6 @@ async fn turn_boundaries_share_history_arcs_and_index_updates_without_disk_resca
     }
     assert!(!saw_external_on_turn, "broadcast_sessions must not scan disk on turn boundaries");
 
-    // Prior history entries keep their exact Arc pointers across turn boundaries.
     tx.send(Request::Open { session_id: id.clone() }).unwrap();
     let Notice::Opened { snapshot: s2 } = next_non_list(&mut rx).await else { panic!() };
     assert!(s2.history.len() > s1.history.len());
@@ -795,7 +770,6 @@ async fn turn_boundaries_share_history_arcs_and_index_updates_without_disk_resca
         assert!(Arc::ptr_eq(before, after), "earlier history messages should not be deep-cloned");
     }
 
-    // Request::List refreshes asynchronously from disk and picks up the external session.
     tx.send(Request::List).unwrap();
     let Notice::Sessions { recorded, .. } = next(&mut rx).await else { panic!() };
     assert!(recorded.iter().any(|r| r.id == "external-session" && r.title == "from outside"));

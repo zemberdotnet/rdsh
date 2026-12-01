@@ -47,7 +47,6 @@ impl Provider for ScriptedProvider {
     }
 }
 
-/// Pure in-memory `Workspace` implementation with zero `agentvm` dependency.
 struct MockWorkspace {
     files: Mutex<HashMap<String, String>>,
     commands: Mutex<Vec<String>>,

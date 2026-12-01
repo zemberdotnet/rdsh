@@ -137,7 +137,6 @@ pub struct QueuedTurn {
 pub struct Snapshot {
     pub session_id: String,
     pub model: String,
-    /// Working directory of the session on its host.
     pub cwd: String,
     #[serde(with = "arc_vec")]
     #[cfg_attr(test, ts(type = "Array<Message>"))]

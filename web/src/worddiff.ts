@@ -1,6 +1,3 @@
-// Line diffs for edits, and which part of a changed line changed (word level), for the
-// second, stronger highlight on removed and added lines.
-
 import { applyRanges } from "./dom.ts";
 import type { Seg } from "./layout.ts";
 
@@ -8,7 +5,6 @@ export type Op = { kind: "ctx" | "del" | "add"; text: string };
 /** Character ranges `[start, end)` within one line. */
 export type Ranges = [number, number][];
 
-/** Longest-common-subsequence table walk: a minimal edit script from `a` to `b`. */
 function lcs<T>(a: T[], b: T[], eq: (x: T, y: T) => boolean): ("ctx" | "del" | "add")[] {
   const n = a.length, m = b.length;
   const t: Uint32Array[] = Array.from({ length: n + 1 }, () => new Uint32Array(m + 1));
@@ -25,7 +21,6 @@ function lcs<T>(a: T[], b: T[], eq: (x: T, y: T) => boolean): ("ctx" | "del" | "
   return out;
 }
 
-/** Lines of `before` and `after` as context, removed and added lines (removals first). */
 export function diffLines(before: string, after: string): Op[] {
   const a = before.split("\n"), b = after.split("\n");
   // Common head and tail first: edits are small, so the table stays small.
@@ -53,7 +48,6 @@ export function diffLines(before: string, after: string): Op[] {
   return ops;
 }
 
-/** Puts each run of changes as its removals, then its additions. */
 function regroup(ops: Op[]): Op[] {
   const out: Op[] = [];
   for (let i = 0; i < ops.length;) {
@@ -67,11 +61,6 @@ function regroup(ops: Op[]): Op[] {
 
 const TOKEN = /\w+|\s+|[^\w\s]/g;
 
-/**
- * The changed parts of a line that was replaced: ranges in `before` that were removed and in
- * `after` that were added, by word. Whitespace-only differences between changed words are
- * folded into them so the highlight reads as one span.
- */
 export function changedRanges(before: string, after: string): [Ranges, Ranges] {
   const a = before.match(TOKEN) ?? [], b = after.match(TOKEN) ?? [];
   if (a.length * b.length > 40_000) return [[[0, before.length]], [[0, after.length]]];
@@ -90,7 +79,7 @@ export function changedRanges(before: string, after: string): [Ranges, Ranges] {
   return [bridge(ra, before), bridge(rb, after)];
 }
 
-/** Joins ranges separated only by whitespace. */
+/** Fold whitespace-only gaps between changed words so the highlight reads as one span. */
 function bridge(r: Ranges, text: string): Ranges {
   const out: Ranges = [];
   for (const [s, e] of r) {
@@ -101,11 +90,6 @@ function bridge(r: Ranges, text: string): Ranges {
   return out;
 }
 
-/**
- * Word ranges for each line of a diff: removed and added lines paired up within each run of
- * changes (first removal with first addition, and so on). Unpaired lines get none, since the
- * whole line is new or gone.
- */
 export function pairRanges<T>(lines: T[], kind: (l: T) => "del" | "add" | "other", text: (l: T) => string): Map<T, Ranges> {
   const out = new Map<T, Ranges>();
   for (let i = 0; i < lines.length;) {
@@ -130,7 +114,6 @@ function covers(r: Ranges, text: string): boolean {
   return text.trim().length > 0 && n >= text.trim().length * 0.8;
 }
 
-/** Adds `cls` to the parts of `segs` inside `ranges` (offsets from the start of `segs`). */
 export function mark(segs: Seg[], ranges: Ranges, cls: string, offset = 0): Seg[] {
   if (!ranges.length) return segs;
   return applyRanges(segs, ranges.map(([a, b]) => ({ a, b, cls })), offset);

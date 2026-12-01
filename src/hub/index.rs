@@ -19,7 +19,6 @@ pub(super) struct SessionIndex {
 }
 
 impl SessionIndex {
-    /// Loads the initial index from `sessions_dir` once at hub startup.
     pub fn load(sessions_dir: Option<&Path>) -> Self {
         let Some(dir) = sessions_dir else {
             return Self::default();
@@ -28,7 +27,6 @@ impl SessionIndex {
         Self { enabled: true, entries }
     }
 
-    /// Records a newly created or resumed session in the index.
     pub fn register(&mut self, id: &str, path: PathBuf, cwd: &Path, has_input: bool, title_hint: Option<&str>) {
         if !self.enabled {
             return;
@@ -62,8 +60,6 @@ impl SessionIndex {
         }
     }
 
-    /// Updates a session when the user sends a message (marking it visible in the rail and
-    /// setting its fallback title if still empty).
     pub fn on_send(&mut self, id: &str, title_hint: &str) {
         if !self.enabled {
             return;
@@ -77,7 +73,6 @@ impl SessionIndex {
         }
     }
 
-    /// Records the generated short title when `AgentEvent::Titled` arrives.
     pub fn on_titled(&mut self, id: &str, title: &str) {
         if !self.enabled {
             return;
@@ -87,7 +82,6 @@ impl SessionIndex {
         }
     }
 
-    /// Bumps a session's modification timestamp at turn boundaries so the rail order stays fresh.
     pub fn touch(&mut self, id: &str) {
         if !self.enabled {
             return;
@@ -97,8 +91,6 @@ impl SessionIndex {
         }
     }
 
-    /// Replaces the index with a fresh asynchronous disk scan from `Request::List`, preserving
-    /// live in-memory metadata for currently open sessions.
     pub fn replace(&mut self, fresh: Vec<SessionInfo>, sessions: &HashMap<String, Slot>) {
         if !self.enabled {
             return;
@@ -118,7 +110,6 @@ impl SessionIndex {
         self.entries = next;
     }
 
-    /// Builds the sorted `recorded` list purely from in-memory state (zero disk I/O).
     pub fn recorded(&self, sessions: &HashMap<String, Slot>) -> Vec<SessionInfo> {
         if !self.enabled {
             return Vec::new();
@@ -165,11 +156,9 @@ mod tests {
         std::fs::remove_dir_all(dir.path()).unwrap();
         assert!(!dir.path().exists());
 
-        // New untouched session stays hidden until first send.
         index.register("s2", path_s2, Path::new("/tmp"), false, None);
         assert_eq!(index.recorded(&empty).len(), 1);
 
-        // First send makes s2 visible with its title hint.
         index.on_send("s2", "fix async hub");
         let list = index.recorded(&empty);
         assert_eq!(list.len(), 2);
@@ -178,12 +167,10 @@ mod tests {
         assert_eq!(s2.title, "fix async hub");
         assert_eq!(s2.slug, None);
 
-        // Titled updates slug in memory.
         index.on_titled("s2", "Async Hub Split");
         let list = index.recorded(&empty);
         assert_eq!(list.iter().find(|s| s.id == "s2").unwrap().slug.as_deref(), Some("Async Hub Split"));
 
-        // Touch bumps modified time for sorting.
         index.touch("s1");
         assert_eq!(index.recorded(&empty).len(), 2);
     }

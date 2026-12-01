@@ -109,13 +109,11 @@ async fn socket_clients_share_sessions_and_a_second_server_is_refused() {
     let evs = run_turn(&a_tx, &mut a_rx, &snapshot.session_id, "hi").await;
     assert!(evs.iter().any(|e| matches!(e, AgentEvent::TextDelta(t) if t == "over the socket")));
 
-    // A second client attaches to the same session and sees its history.
     let (b_tx, mut b_rx) = net::connect_socket(&socket).await.unwrap();
     b_tx.send(Request::Open { session_id: snapshot.session_id.clone() }).unwrap();
     let Notice::Opened { snapshot: b } = next(&mut b_rx).await else { panic!() };
     assert!(b.history.iter().any(|m| matches!(m.as_ref(), Message::Assistant { content, .. } if content == "over the socket")));
 
-    // Disconnecting detaches; the session stays in the hub.
     drop(a_tx);
     drop(a_rx);
     for _ in 0..100 {
@@ -148,7 +146,6 @@ async fn rdsh_starts_its_hub_on_demand_and_it_stops_when_idle() {
     std::fs::create_dir_all(&config).unwrap();
     std::fs::write(config.join("config.json"), r#"{"serve_idle_secs": 1}"#).unwrap();
     let exe = PathBuf::from(env!("CARGO_BIN_EXE_rdsh"));
-    // The daemon inherits this environment: an isolated config, data dir, and a dummy key.
     // SAFETY: test-only environment changes before the child is spawned.
     unsafe {
         std::env::set_var("XDG_CONFIG_HOME", dir.path().join("config"));
@@ -160,7 +157,6 @@ async fn rdsh_starts_its_hub_on_demand_and_it_stops_when_idle() {
     tx.send(Request::New { cwd: Some(dir.path().display().to_string()) }).unwrap();
     let Notice::Opened { snapshot } = next(&mut rx).await else { panic!() };
     assert_eq!(snapshot.model, "deepseek-flash");
-    // Already running: a second call does not start another.
     net::ensure_server(&socket, &exe).await.unwrap();
     drop(tx);
     drop(rx);
@@ -191,11 +187,9 @@ async fn malformed_client_json_returns_error_notice_over_socket() {
     let (r, mut w) = stream.into_split();
     let mut lines = BufReader::new(r).lines();
 
-    // First line is always Hello.
     let hello_line = tokio::time::timeout(Duration::from_secs(5), lines.next_line()).await.unwrap().unwrap().unwrap();
     assert!(matches!(serde_json::from_str::<Notice>(&hello_line).unwrap(), Notice::Hello { .. }));
 
-    // Send malformed JSON and verify the hub replies with Notice::Error instead of dropping silently.
     w.write_all(b"{not valid json\n").await.unwrap();
     w.flush().await.unwrap();
     let err_line = tokio::time::timeout(Duration::from_secs(5), lines.next_line()).await.unwrap().unwrap().unwrap();
@@ -207,7 +201,6 @@ async fn malformed_client_json_returns_error_notice_over_socket() {
         other => panic!("expected Notice::Error, got {other:?}"),
     }
 
-    // Connection stays healthy for subsequent valid requests.
     w.write_all(b"{\"type\":\"list\"}\n").await.unwrap();
     w.flush().await.unwrap();
     let list_line = tokio::time::timeout(Duration::from_secs(5), lines.next_line()).await.unwrap().unwrap().unwrap();

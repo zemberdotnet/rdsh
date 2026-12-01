@@ -1,5 +1,3 @@
-// Page state façade: coordinates hosts, sessions, overlay panes, modes, paths, and commands.
-
 import { dispatchCommand } from "./commands.ts";
 import { composeMessage, type Anchor } from "./comments.ts";
 import { FileView } from "./fileview.ts";
@@ -43,7 +41,6 @@ export type CommentTarget =
   | { kind: "new"; anchor: Anchor }
   | { kind: "edit"; index: number };
 
-/** Discriminated-union mode state: impossible overlapping fields are unrepresentable. */
 export type ModeState =
   | { kind: "normal" }
   | { kind: "insert" }
@@ -71,9 +68,7 @@ export class App {
   connected = false;
   private pendingReload = false;
 
-  /** Sessions this page has open (subscribed) or opened read-only, by host and id. */
   views = new Map<string, SessionView>();
-  /** Read-only traces loaded for previewing, with their trace's age when loaded. */
   previews = new Map<string, { modified: number | null; view: SessionView }>();
   previewRequested = new Set<string>();
   cur: SessionView = placeholder("connecting…");
@@ -90,7 +85,6 @@ export class App {
   modeState: ModeState = { kind: "normal" };
   count: number | null = null;
   pending: string | null = null;
-  /** Direction of `lastSearch` for `n`/`N` in normal mode. */
   searchDir = true;
   lastSearch: string | null = null;
   flash: string | null = null;
@@ -100,15 +94,12 @@ export class App {
   history: string[] = [];
   histPos: number | null = null;
 
-  /** Laid-out rows of the active pane, and the viewport metrics they were prepared for. */
   rows: Row[] = [];
   cols = 80;
   visibleRows = 24;
 
   private out: (m: ClientMsg) => void;
-  /** Called when something changed that needs drawing. */
   redraw: () => void;
-  /** Reads and writes the prompt box (the DOM owns its text). */
   prompt: { get(): string; set(s: string): void };
   private pathResolver = new PathResolver();
   private pathCompleter = new PathCompleter();
@@ -116,7 +107,6 @@ export class App {
   private pendingFiles: { host: number; cwd: string } | null = null;
   /** Sessions left by opening a subagent from the chat; Ctrl-o (or q in the trace) returns. */
   private back: SessionView[] = [];
-  /** Memoized transcript layout key to avoid rebuilding unchanged Row[] on 100ms ticks. */
   private layoutCache: { view: SessionView; v: number; cols: number; epoch: number; spin: number; animating: boolean; rows: Row[] } | null = null;
 
   constructor(
@@ -130,8 +120,6 @@ export class App {
     this.prompt = prompt;
     this.platform = browserPlatform(platform);
   }
-
-  // ------------------------------------------------------------------ accessors
 
   get hosts(): Host[] { return this.hostStore.list; }
   set hosts(list: Host[]) { this.hostStore.list = list; }
@@ -162,8 +150,6 @@ export class App {
   get diagramErrors(): Platform["diagramErrors"] { return this.platform.diagramErrors; }
   set diagramErrors(fn: Platform["diagramErrors"]) { this.platform.diagramErrors = fn; }
 
-  // ------------------------------------------------------------------ mode transitions
-
   enterNormal() { this.modeState = { kind: "normal" }; }
   enterInsert() { this.modeState = { kind: "insert" }; }
   enterForm() { this.modeState = { kind: "form" }; }
@@ -185,8 +171,6 @@ export class App {
     if (this.modeState.kind === "command") this.modeState = { kind: "command", text };
     else if (this.modeState.kind === "search") this.modeState = { kind: "search", text, forward: this.modeState.forward };
   }
-
-  // ------------------------------------------------------------------ requests
 
   request(host: number, request: Request): boolean {
     const h = this.hostStore.get(host);
@@ -223,8 +207,6 @@ export class App {
     this.clearQueues();
   }
 
-  // ------------------------------------------------------------------ server messages
-
   onServer(m: ServerMsg) {
     switch (m.type) {
       case "welcome": {
@@ -250,7 +232,6 @@ export class App {
         this.previews.clear();
         this.previewRequested.clear();
         this.layoutCache = null;
-        // Back to the session on screen (after a reconnect) or the one in the URL; else a new one.
         const want = was ?? parseHash(this.platform.readHash());
         const host = want?.host ? this.hostStore.findByName(want.host) : -1;
         if (want && host >= 0) {
@@ -481,7 +462,6 @@ export class App {
     fresh.readOnly = readOnly;
     const previous = old ?? (this.cur.host === host && this.cur.id === snap.session_id ? this.cur : undefined);
     if (previous) {
-      // Keep the draft and position of a view being refreshed, including after reconnect.
       fresh.draft = previous === this.cur ? this.prompt.get() : previous.draft;
       fresh.cur = previous.cur;
       fresh.hasInput ||= previous.hasInput;
@@ -495,7 +475,6 @@ export class App {
     if (makeCurrent || old === this.cur) this.show(fresh);
   }
 
-  /** Puts a view on screen, keeping each view's own prompt draft. */
   show(v: SessionView) {
     if (this.cur !== v) {
       this.cur.draft = this.prompt.get();
@@ -514,8 +493,6 @@ export class App {
     const hash = `#${encodeURIComponent(name)}/${encodeURIComponent(v.id)}${v.readOnly ? "/trace" : ""}`;
     this.platform.writeHash(hash);
   }
-
-  // ------------------------------------------------------------------ rail
 
   refreshRail() {
     const keep = (r: RailRow) =>
@@ -548,7 +525,6 @@ export class App {
     this.requestPreview();
   }
 
-  /** The view the main pane shows: the rail's selection while the rail has focus, else `cur`. */
   shown(): SessionView {
     const s = this.railSel;
     if (!this.railFocus || !s || s.header || (s.host === this.cur.host && s.id === this.cur.id)) return this.cur;
@@ -569,7 +545,6 @@ export class App {
     this.request(s.host, { type: "read_trace", session_id: s.id });
   }
 
-  /** Enter on a `task` in the chat: the subagent's session, read-only like its rail row. */
   openSubagent(id: string) {
     const host = this.cur.host;
     const k = sessionKey(host, id);
@@ -588,7 +563,6 @@ export class App {
     if (this.back[this.back.length - 1] !== from) this.back.push(from);
   }
 
-  /** Back to the session a subagent was opened from. */
   goBack(): boolean {
     const v = this.back.pop();
     if (!v) return false;
@@ -596,7 +570,6 @@ export class App {
     return true;
   }
 
-  /** Enter on a rail row: show it, resuming it on its host if needed. */
   openSelected() {
     const r = this.railRows[this.railIndex()];
     this.railFocus = false;
@@ -629,14 +602,11 @@ export class App {
     }
   }
 
-  // ------------------------------------------------------------------ actions
-
   newSession(host = this.cur.host) {
     this.pendingOpen = { host, id: null };
     this.request(host, { type: "new", cwd: this.newSessionDir(host) });
   }
 
-  /** Sends the answer to the `ask` waiting in the session on screen. */
   answer(answer: Answer) {
     const v = this.cur;
     if (!v.question) return;
@@ -644,7 +614,6 @@ export class App {
     this.setFlash(answer.type === "dismissed" ? "form dismissed" : "answer sent");
   }
 
-  /** Browse queued turns before history, without replacing a draft or modified recall. */
   recallQueued(older: boolean): boolean {
     const v = this.cur;
     if (v.readOnly) return false;
@@ -715,7 +684,6 @@ export class App {
     }
     if (!text && !v.comments.length) return;
     if (v.question && !v.readOnly) {
-      // The agent is waiting on a form: a typed message answers it in words.
       this.prompt.set("");
       v.draft = "";
       if (text && this.history[this.history.length - 1] !== text) this.history.push(text);
@@ -733,7 +701,6 @@ export class App {
     v.hasInput = true;
     if (text && this.history[this.history.length - 1] !== text) this.history.push(text);
     this.histPos = null;
-    // Queued review comments go first, quoted, in a <review_comments> block.
     if (v.comments.length) {
       text = composeMessage(v.comments, text);
       v.comments = [];
@@ -748,9 +715,6 @@ export class App {
     this.request(v.host, { type: "send", session_id: v.id, text, effort: this.effort, model, diagrams: true });
   }
 
-  // ------------------------------------------------------------------ panes & overlays
-
-  /** The cursor of the active pane: the top overlay pane, else the shown transcript. */
   cursor(): Cursor {
     return this.panes.top()?.cur ?? this.shown().cur;
   }
@@ -769,14 +733,12 @@ export class App {
     if (l && l.items.length && l.pick(l.sel)) this.panes.popKind("list");
   }
 
-  /** `F` or `:files`: the session's files with uncommitted changes, from its host. */
   changedFiles() {
     const v = this.shown();
     if (!v.cwd) return this.setFlash("no session directory yet", true);
     if (this.request(v.host, { type: "changed_files", cwd: v.cwd })) this.pendingFiles = { host: v.host, cwd: v.cwd };
   }
 
-  /** `:model` without an id: the configured models, the session's marked, to pick one. */
   pickModel() {
     const v = this.cur;
     const models = this.models.includes(v.model) || !v.model ? this.models : [v.model, ...this.models];
@@ -789,12 +751,6 @@ export class App {
     });
   }
 
-  // ------------------------------------------------------------------ review comments
-
-  /**
-   * `c` (or Enter in a file): starts a comment on the visual selection, or on the line under the
-   * cursor. Chat text is quoted; file lines keep their line numbers and diff signs.
-   */
   beginComment(): boolean {
     const v = this.cur;
     if (v.readOnly || !v.id) {
@@ -831,7 +787,6 @@ export class App {
     return true;
   }
 
-  /** Saves the comment editor's text into the queue (or into the queued comment being edited). */
   saveComment(body: string) {
     const v = this.cur;
     const m = this.modeState;
@@ -852,7 +807,6 @@ export class App {
     this.enterNormal();
   }
 
-  /** The comment being edited: its subject and starting text. */
   commentDraft(): { title: string; excerpt: string; body: string } | null {
     const m = this.modeState;
     if (m.kind !== "comment") return null;
@@ -870,7 +824,6 @@ export class App {
     return { title: `Comment on ${on}`, excerpt: a.kind === "chat" ? a.quote : a.snippet, body: "" };
   }
 
-  /** `Q`: the comment queue, to review, edit or delete before sending. */
   openQueue() {
     if (this.panes.top()?.kind === "queue") return;
     this.panes.push(createCommentQueuePane());
@@ -880,7 +833,6 @@ export class App {
     this.panes.popKind("queue");
   }
 
-  /** Edits the selected queued comment in the comment editor. */
   editQueued() {
     const q = this.queueView;
     if (!q || !this.cur.comments[q.sel]) return;
@@ -896,7 +848,6 @@ export class App {
     q.sel = Math.max(0, Math.min(q.sel, list.length - 1));
   }
 
-  /** Line numbers of `path` that queued comments cover, for the file view's markers. */
   commentedLines(path: string): Set<number> {
     const out = new Set<number>();
     for (const c of this.cur.comments) {
@@ -906,9 +857,6 @@ export class App {
     return out;
   }
 
-  // ------------------------------------------------------------------ files & paths
-
-  /** Opens a link: a file from the chat in the file view, anything else in a new tab. */
   openHref(href: string) {
     const f = parseFileHref(href);
     if (f) this.openFile(f.path, f.line);
@@ -918,7 +866,6 @@ export class App {
     }
   }
 
-  /** Asks the session's host for `path` with its diff; the view opens when it arrives. */
   openFile(path: string, line?: number) {
     const v = this.shown();
     if (this.request(v.host, { type: "read_file", cwd: v.cwd, path })) this.pendingFile = { host: v.host, cwd: v.cwd, line };
@@ -928,13 +875,11 @@ export class App {
     this.panes.popKind("file");
   }
 
-  /** Re-reads the open file (against its current base). */
   reloadFile() {
     const f = this.file;
     if (f) this.request(f.host, { type: "read_file", cwd: f.cwd, path: f.file.path, base: f.base });
   }
 
-  /** Shift-Tab in a file: its uncommitted changes, or the branch's against the default branch. */
   toggleFileBase() {
     const f = this.file;
     if (!f) return;
@@ -943,22 +888,12 @@ export class App {
     this.reloadFile();
   }
 
-  /**
-   * Asks the session's host to complete `token`, a path relative to the session's directory.
-   * `apply` replaces the token in the prompt and returns false when the prompt changed since.
-   */
   completePath(token: string, apply: (path: string) => boolean): boolean {
     const v = this.cur;
     if (v.readOnly || !v.id) return false;
     return this.pathCompleter.request(v.host, v.id, token, apply, (host, req) => this.request(host, req));
   }
 
-  // ------------------------------------------------------------------ turn control & commands
-
-  /**
-   * Ctrl-Enter: send the prompt (or save the queued edit), then start every waiting message at
-   * once — the hub merges them and interrupts the running turn. A form answer is not hurried.
-   */
   sendNow() {
     const v = this.cur;
     if (v.readOnly || !v.id) return this.submit();
@@ -975,7 +910,6 @@ export class App {
     if (v.running && !answering) this.runQueuedNow(v, v.queued.length + (typed ? 1 : 0));
   }
 
-  /** `n`: messages that will start, for the flash. */
   private runQueuedNow(v: SessionView, n: number) {
     if (!this.request(v.host, { type: "run_queued_now", session_id: v.id })) return;
     if (v === this.cur) this.setFlash(n > 1 ? `interrupting — the ${n} waiting messages start now, as one` : "interrupting — the waiting message starts now");
@@ -1039,16 +973,12 @@ export class App {
     });
   }
 
-  // ------------------------------------------------------------------ layout & viewport clamping
-
-  /** Prepares rail, rows, and clamped cursor before a read-only `View.draw()`. */
   prepare(cols: number, visibleRows: number) {
     this.refreshRail();
     this.relayout(cols);
     this.clamp(visibleRows);
   }
 
-  /** Keeps the active cursor inside `rows` and its viewport window. */
   clamp(vis = this.visibleRows) {
     this.visibleRows = vis;
     const c = this.cursor();
@@ -1115,7 +1045,6 @@ function parseHash(hash: string): { host: string; id: string; readOnly: boolean 
   return m ? { host: decodeURIComponent(m[1]), id: decodeURIComponent(m[2]), readOnly: !!m[3] } : null;
 }
 
-/** Where a chat quote came from, named as the model would refer to it. */
 function sourceLabel(e: Row["e"]): string {
   switch (e.k) {
     case "user": return "my earlier message";

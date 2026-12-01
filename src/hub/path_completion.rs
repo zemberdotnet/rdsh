@@ -2,7 +2,6 @@
 
 use std::path::{Component, Path};
 
-/// At most this many candidates are returned.
 const LIMIT: usize = 100;
 
 /// Entries of the directory named by `prefix` whose names start with its last part.

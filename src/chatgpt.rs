@@ -25,19 +25,16 @@ const JWT_CLAIM: &str = "https://api.openai.com/auth";
 /// Sent as `originator` on the authorize URL and every Codex request.
 pub const ORIGINATOR: &str = "rdsh";
 
-/// A ChatGPT login.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Token {
     pub access: String,
     pub refresh: String,
-    /// When `access` expires, in Unix milliseconds.
     pub expires_ms: u64,
     /// Sent as `chatgpt-account-id`; read from the access token's claims.
     pub account_id: String,
 }
 
 impl Token {
-    /// Expired, or expiring within a minute.
     pub fn stale(&self) -> bool {
         now_ms() + 60_000 >= self.expires_ms
     }
@@ -53,21 +50,18 @@ fn random(n: usize) -> Vec<u8> {
     buf
 }
 
-/// PKCE verifier and its S256 challenge.
 fn pkce() -> (String, String) {
     let verifier = b64(&random(32));
     let challenge = b64(&Sha256::digest(verifier.as_bytes()));
     (verifier, challenge)
 }
 
-/// `application/x-www-form-urlencoded` body.
 fn form(pairs: &[(&str, &str)]) -> String {
     let mut url = reqwest::Url::parse("http://x/").expect("static url");
     url.query_pairs_mut().extend_pairs(pairs);
     url.query().unwrap_or_default().to_owned()
 }
 
-/// The ChatGPT account id in an access token's claims.
 pub fn account_id(jwt: &str) -> Option<String> {
     let payload = jwt.split('.').nth(1)?;
     let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(payload.trim_end_matches('=')).ok()?;
@@ -77,7 +71,7 @@ pub fn account_id(jwt: &str) -> Option<String> {
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Reads a token endpoint reply; `previous_refresh` is kept when a refresh does not rotate it.
+/// `previous_refresh` is kept when a refresh response does not rotate the refresh token.
 async fn token_reply(resp: reqwest::Response, what: &str, previous_refresh: Option<&str>) -> Result<Token> {
     let status = resp.status();
     let text = resp.text().await.unwrap_or_default();
@@ -111,7 +105,6 @@ async fn exchange(code: &str, verifier: &str, redirect_uri: &str) -> Result<Toke
     token_reply(resp, "exchange", None).await
 }
 
-/// Trades the refresh token for a new access token.
 pub async fn refresh(token: &Token) -> Result<Token> {
     let body = form(&[("grant_type", "refresh_token"), ("refresh_token", &token.refresh), ("client_id", CLIENT_ID)]);
     let resp = crate::http::shared_client()?
@@ -127,7 +120,6 @@ pub async fn refresh(token: &Token) -> Result<Token> {
         .map_err(|e| anyhow!("{e:#}; run `rdsh login chatgpt` again"))
 }
 
-/// Pulls `code` out of a callback URL (or a bare code), checking `state` when present.
 fn code_from(input: &str, state: &str) -> Result<String> {
     let input = input.trim();
     let (code, got_state, error) = match reqwest::Url::parse(input) {
@@ -154,7 +146,6 @@ fn code_from(input: &str, state: &str) -> Result<String> {
 const PAGE: &str = "<!doctype html><meta charset=utf-8><title>rdsh</title>\
 <body style=\"font-family:system-ui;margin:4em\"><h2>{}</h2><p>You can close this tab.</p>";
 
-/// Serves the redirect on `localhost:1455` until a callback carrying `state` arrives.
 async fn callback_server(listeners: Vec<tokio::net::TcpListener>, state: String) -> Result<String> {
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Result<String>>();
     for listener in listeners {
@@ -252,7 +243,6 @@ pub async fn login_browser() -> Result<Token> {
     exchange(&code, &verifier, REDIRECT_URI).await
 }
 
-/// Device-code login: shows a code to enter at auth.openai.com, then polls until it is approved.
 pub async fn login_device() -> Result<Token> {
     let http = crate::http::shared_client()?;
     let resp = http

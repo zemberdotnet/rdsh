@@ -40,7 +40,6 @@ impl Reply {
     }
 }
 
-/// Serves one canned reply per connection and reports each request.
 async fn serve_replies(replies: Vec<Reply>) -> (String, mpsc::UnboundedReceiver<Seen>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
@@ -78,7 +77,6 @@ async fn serve_replies(replies: Vec<Reply>) -> (String, mpsc::UnboundedReceiver<
     (url, rx)
 }
 
-/// Serves one canned `(content-type, body)` per connection and reports each request.
 async fn serve(replies: Vec<(&'static str, String)>) -> (String, mpsc::UnboundedReceiver<Seen>) {
     let mapped = replies
         .into_iter()
@@ -168,7 +166,6 @@ async fn each_turn_goes_to_the_provider_of_its_model() {
         openai_from_env: true,
         ..Config::default()
     };
-    // The default (DeepSeek), then a turn switched to an OpenAI model.
     assert_eq!(ask(&cfg, None).await.0, "ds");
     assert!(seen.recv().await.unwrap().head.starts_with("POST /chat/completions "));
     assert_eq!(ask(&cfg, Some("gpt-6-sol")).await.0, "oa");
@@ -195,7 +192,6 @@ async fn deepseek_retries_429_and_5xx_honoring_retry_after() {
         ..Config::default()
     };
     assert_eq!(ask(&cfg, None).await.0, "recovered");
-    // Exactly 3 attempts were made (initial + 2 retries).
     for _ in 0..3 {
         assert!(seen.recv().await.is_some());
     }
@@ -285,7 +281,6 @@ async fn deepseek_lazily_reloads_credentials_from_disk() {
     let chat = "data: {\"choices\":[{\"delta\":{\"content\":\"lazy-ds\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
     let (url, mut seen) = serve(vec![("text/event-stream", chat.into())]).await;
 
-    // Hub starts with OpenAI login only; no DeepSeek key yet.
     let cfg = Config {
         model: "gpt-6.2-sol".into(),
         base_url: url.clone(),
@@ -298,18 +293,15 @@ async fn deepseek_lazily_reloads_credentials_from_disk() {
     };
     let provider = providers::build(&cfg).unwrap();
 
-    // Before login, switching to a DeepSeek model reports missing key.
     let err = ask_provider(provider.as_ref(), Some("deepseek-flash")).await.unwrap_err();
     assert!(err.to_string().contains("no API key"), "{err}");
 
-    // User runs `rdsh login deepseek` while the hub is still running.
     auth::save(&auth::Credentials {
         deepseek_api_key: Some("ds-late-login".into()),
         ..Default::default()
     })
     .unwrap();
 
-    // Next DeepSeek turn reloads the key without restarting or rebuilding Router.
     let result = ask_provider(provider.as_ref(), Some("deepseek-flash")).await;
     unsafe { std::env::remove_var("XDG_CONFIG_HOME") };
 

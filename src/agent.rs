@@ -20,15 +20,13 @@ use crate::{
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(tag = "type", content = "data", rename_all = "snake_case")]
 pub enum AgentEvent {
-    /// A turn began with this user message (always the first event of a turn).
+    /// Always the first event of a turn.
     TurnStarted { text: String },
-    /// The session got its short title (written next to its trace).
     Titled { title: String },
     TextDelta(String),
     ReasoningDelta(String),
-    /// The model started emitting a call to `name` (arguments still streaming).
     ToolCallStreaming { name: String },
-    /// A completed model response (already appended to history).
+    /// Emitted after the response is appended to history.
     Assistant { message: Message, usage: Option<Usage> },
     ToolStart {
         call: ToolCall,
@@ -37,26 +35,20 @@ pub enum AgentEvent {
         summary: Option<String>,
     },
     ToolEnd { call_id: String, output: ToolOutput, duration_ms: u64 },
-    /// The `task` call `call_id` started a subagent recorded as session `session_id`.
     SubagentStarted { call_id: String, session_id: String, title: String },
-    /// An event from the subagent running inside tool call `call_id`.
     Subagent { call_id: String, event: Box<AgentEvent> },
-    /// What the response-length router decided for this turn (top-level agent only).
+    /// Top-level agent only.
     ResponseLength(Routing),
     /// Background jobs finished mid-turn; `text` is the note the model got.
     JobsNote { text: String },
-    /// The `ask` call `call_id` is waiting for the user to answer these forms.
     Question { call_id: String, ask: crate::tools::ask::Ask },
-    /// The `ask` call `call_id` got its answer (from any client).
     Answered { call_id: String, answer: crate::tools::ask::Answer },
-    /// Non-fatal problem (for example, the trace could not be written).
     Warning(String),
     TurnEnd { cancelled: bool, error: Option<String> },
 }
 
 pub type EventSink = Arc<dyn Fn(AgentEvent) + Send + Sync>;
 
-/// Final state of one user turn.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TurnOutcome {
     /// Text of the last assistant message.
@@ -97,7 +89,6 @@ pub struct Agent {
     jobs: Option<Arc<Jobs>>,
     /// Questions from `ask` waiting for the user; set by a client that can answer them.
     questions: Option<Arc<crate::tools::ask::Questions>>,
-    /// Workspace backend (defaults to `LocalWorkspace`, swappable to `AgentVmWorkspace`).
     workspace: Arc<dyn crate::workspace::Workspace>,
 }
 
@@ -110,7 +101,6 @@ impl Drop for Agent {
 }
 
 impl Agent {
-    /// Starts a fresh conversation seeded with the system prompt.
     pub fn new(opts: AgentOptions) -> Self {
         let mut agent = Self::bare(opts, Vec::new());
         let system = Message::System { content: agent.opts.system_prompt.clone() };
@@ -141,9 +131,7 @@ impl Agent {
         agent
     }
 
-    /// Starts naming the session in the background, once, if it has a trace and no title yet.
-    /// Uses the session's first user message (from history when resumed). Failures leave the
-    /// session unnamed; the rail then shows its first message.
+    /// Failures leave the session unnamed; the rail then falls back to its first message.
     fn name_session(&mut self, input: &str, sink: &EventSink) {
         let (Some(titler), Some(trace)) = (self.opts.titler.take(), self.opts.trace.as_ref()) else { return };
         let path = title::path_for(&trace.path);
@@ -160,7 +148,6 @@ impl Agent {
             if tokio::fs::try_exists(&path).await.unwrap_or(false) {
                 return;
             }
-            // A failed title leaves the session unnamed; the rail falls back to its first message.
             if let Ok(t) = titler.title(&first).await {
                 match tokio::fs::write(&path, format!("{t}\n")).await {
                     Ok(()) => sink(AgentEvent::Titled { title: t }),
@@ -187,17 +174,14 @@ impl Agent {
         }
     }
 
-    /// Attaches an explicit workspace backend (e.g. `AgentVmWorkspace` over `agentvm serve`).
     pub fn enable_workspace(&mut self, workspace: Arc<dyn crate::workspace::Workspace>) {
         self.workspace = workspace;
     }
 
-    /// Attaches background job tracking to this agent (for turn notes and cleanup on drop).
     pub fn enable_jobs(&mut self, jobs: Arc<Jobs>) {
         self.jobs = Some(jobs);
     }
 
-    /// Attaches the interactive question handle owned by this agent's `AskTool`.
     pub fn set_questions(&mut self, questions: Arc<crate::tools::ask::Questions>) {
         self.questions = Some(questions);
     }
@@ -218,7 +202,6 @@ impl Agent {
         self.opts.trace.as_ref().map(|t| t.session_id.as_str())
     }
 
-    /// Working directory the agent's tools run in.
     pub fn cwd(&self) -> &std::path::Path {
         &self.opts.cwd
     }
@@ -263,26 +246,17 @@ impl Agent {
         TurnOutcome { text, cancelled, error }
     }
 
-    /// Runs one user turn to completion, cancellation, or error.
-    ///
-    /// @param input the user message (already including any review comments).
-    /// @param sink receives progress events; always ends with `TurnEnd`.
-    /// @param cancel interrupts the model request or running tools.
-    /// @returns the final assistant text and how the turn ended.
+    /// Progress events on `sink` always end with `TurnEnd`.
     pub async fn run_turn(&mut self, input: String, sink: EventSink, cancel: CancellationToken) -> TurnOutcome {
         self.turn(input, false, sink, cancel).await
     }
 
-    /// Runs a turn that tells the agent about background jobs that finished while it was idle.
-    ///
-    /// @returns None, without starting a turn, when no job has news.
     pub async fn run_job_turn(&mut self, sink: EventSink, cancel: CancellationToken) -> Option<TurnOutcome> {
         let jobs = self.jobs.as_ref().filter(|j| j.has_news())?.clone();
         let note = jobs.turn_note().await?;
         Some(self.turn(note, true, sink, cancel).await)
     }
 
-    /// @param jobs_note `input` is a job note from the harness: no title or length routing.
     async fn turn(&mut self, input: String, jobs_note: bool, sink: EventSink, cancel: CancellationToken) -> TurnOutcome {
         sink(AgentEvent::TurnStarted { text: input.clone() });
         self.log(TraceEvent::Turn { model: self.model().to_owned(), effort: self.effort });

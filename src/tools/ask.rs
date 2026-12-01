@@ -25,7 +25,6 @@ use crate::{
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Ask {
-    /// Short heading for the whole questionnaire.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(optional))]
     pub title: Option<String>,
@@ -38,7 +37,6 @@ pub struct Form {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(optional))]
     pub title: Option<String>,
-    /// Context shown above the fields.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(optional))]
     pub description: Option<String>,
@@ -94,7 +92,6 @@ pub enum Kind {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         default: Vec<String>,
     },
-    /// Yes or no.
     Confirm {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[cfg_attr(test, ts(optional))]
@@ -123,7 +120,6 @@ pub struct Choice {
     pub description: Option<String>,
 }
 
-/// The user's response to an `ask` call.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -212,7 +208,6 @@ impl Ask {
 }
 
 impl Answer {
-    /// What the model reads as the tool result.
     pub fn for_model(&self, ask: &Ask) -> String {
         match self {
             Answer::Form { values } => {
@@ -376,7 +371,6 @@ impl Tool for AskTool {
     }
 }
 
-/// Shared handle the agent passes to its tools.
 pub type SharedQuestions = Arc<Questions>;
 
 #[cfg(test)]

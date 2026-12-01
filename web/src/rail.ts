@@ -1,27 +1,19 @@
-// The session rail: recorded sessions newest first, their subagents nested beneath, one group
-// per host.
-
 import { millis, type SessionInfo } from "./proto.ts";
 
 export type Live = "running" | "done" | "failed";
 
-/** A subagent this page watched start. */
 export interface LiveSub { parent: string; title: string; state: Live; finished: number | null }
 
 export interface RailRow {
   id: string;
   host: number;
-  /** A host heading (shown when several hosts are attached); `id` is empty. */
   header: boolean;
   depth: 0 | 1;
   title: string;
-  /** `running` for a session mid-turn in the hub; for subagents, the outcome seen, if any. */
   live: Live | null;
-  /** For a subagent that is not running: when it finished (ms), or its trace was last written. */
   finished: number | null;
 }
 
-/** Finished subagents older than this are hidden until `zh` shows them. */
 export const STALE_SUBAGENT_MS = 5 * 60 * 1000;
 
 const subNumber = (id: string) => {
@@ -36,7 +28,6 @@ export interface HostRail {
   recorded: SessionInfo[];
   running: Set<string>;
   live: Map<string, LiveSub>;
-  /** Only sessions recorded in this directory are listed. */
   filter: string | null;
 }
 
@@ -71,10 +62,6 @@ export function build(host: number, h: HostRail): RailRow[] {
   return rows;
 }
 
-/**
- * Drops subagent rows that finished before `cutoff`, except those `keep` names and the
- * subagents of a session still mid-turn.
- */
 export function hideStale(rows: RailRow[], cutoff: number, keep: (r: RailRow) => boolean): { rows: RailRow[]; hidden: number } {
   let parentRunning = false;
   const out = rows.filter((r) => {
@@ -87,7 +74,6 @@ export function hideStale(rows: RailRow[], cutoff: number, keep: (r: RailRow) =>
   return { rows: out, hidden: rows.length - out.length };
 }
 
-/** The whole rail; host headings only when there is more than one host. */
 export function rail(hosts: HostRail[], showStale: boolean, now: number, keep: (r: RailRow) => boolean): { rows: RailRow[]; hidden: number } {
   const all: RailRow[] = [];
   let hidden = 0;

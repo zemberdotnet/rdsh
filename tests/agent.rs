@@ -68,7 +68,6 @@ async fn tool_loop_edits_file_and_finishes() {
     assert_eq!(std::fs::read_to_string(dir.path().join("a.txt")).unwrap(), "hello rust\n");
     let reqs = provider.requests();
     assert_eq!(reqs.len(), 3);
-    // Second request carries the read_file result with line numbers.
     let Message::Tool { content, .. } = reqs[1].last().unwrap() else { panic!() };
     assert!(content.contains("     1\thello world"));
     let evs = events.lock().unwrap();
@@ -110,7 +109,6 @@ async fn bad_tool_calls_are_reported_to_the_model() {
 async fn parallel_subagents_run_concurrently_and_write_traces() {
     let dir = tempfile::tempdir().unwrap();
     let traces = tempfile::tempdir().unwrap();
-    // Each request waits 300 ms. Parent asks for two tasks; each subagent answers immediately.
     let provider = Arc::new(
         ScriptedProvider::new([
             Message::assistant(
@@ -149,7 +147,6 @@ async fn parallel_subagents_run_concurrently_and_write_traces() {
     assert_eq!(sessions.len(), 3);
     let child = trace::load(&traces.path().join("parent-sub1.jsonl")).unwrap();
     assert_eq!(child.parent.as_deref(), Some("parent"));
-    // The parent's history records both task results.
     let results: Vec<_> = agent
         .history()
         .iter()
@@ -240,7 +237,6 @@ async fn runtime_context_is_sent_once_until_it_changes() {
     // The system prompt carries no per-process facts, so it stays a stable cached prefix.
     let Message::System { content } = &agent.history()[0] else { panic!() };
     assert!(!content.contains(&dir.path().display().to_string()));
-    // The context precedes the first user message on the wire, as a user-role message.
     let wire = rdsh::deepseek::wire_messages(&provider.requests()[0]);
     assert_eq!(wire[1]["role"], "user");
     assert!(wire[1]["content"].as_str().unwrap().starts_with("Current runtime context."));
@@ -272,7 +268,6 @@ fn system_prompt_carries_guidance_only_for_registered_tools() {
 async fn subagent_ids_continue_after_existing_traces_and_are_reported() {
     let dir = tempfile::tempdir().unwrap();
     let traces = tempfile::tempdir().unwrap();
-    // A resumed session already has two subagent traces on disk.
     for n in [1, 2] {
         trace::Trace::create(traces.path(), &format!("parent-sub{n}"), "m", dir.path(), Some("parent")).unwrap();
     }
@@ -314,7 +309,6 @@ async fn length_note_follows_the_user_message_but_not_subagent_tasks() {
         Err("HTTP 503".into()),
     ]));
     let mut agent = {
-        // Same tools as `agent_with`, plus the router.
         let base = Arc::new(tools::builtin());
         let mut reg = (*base).clone();
         reg.add(Arc::new(Task::new(provider.clone(), base, 10, Duration::from_secs(10), 30_000, None, "p".into())));
@@ -336,10 +330,8 @@ async fn length_note_follows_the_user_message_but_not_subagent_tasks() {
     assert_eq!(out.text, "yes");
     let reqs = provider.requests();
     let is_note = |m: &Message| matches!(m, Message::Directive { content } if content.contains("level=\"yesno\""));
-    // Main agent: the note comes right after the user's message, which keeps its typed text.
     assert!(is_note(reqs[0].last().unwrap()));
     assert!(matches!(&reqs[0][reqs[0].len() - 2], Message::User { content } if content == "is it there?"));
-    // Subagent: no note, and the decider was asked only once.
     assert!(!reqs[1].iter().any(|m| matches!(m, Message::Directive { .. })));
     assert_eq!(decider.states().len(), 1);
     assert!(decider.states()[0].ends_with("is it there?"));
@@ -348,7 +340,6 @@ async fn length_note_follows_the_user_message_but_not_subagent_tasks() {
         AgentEvent::ResponseLength(Routing::Picked { level, .. }) if level == "yesno"
     )));
 
-    // An unavailable decision adds no note and warns once.
     events.lock().unwrap().clear();
     agent.run_turn("and then?".into(), sink, CancellationToken::new()).await;
     let last = provider.requests().last().unwrap().clone();
@@ -389,7 +380,6 @@ async fn sessions_are_titled_once_in_the_background() {
     assert!(events.lock().unwrap().iter().any(|e| matches!(e, AgentEvent::Titled { title } if title == "Fix Markdown Rendering")));
     assert_eq!(rdsh::title::read(&path).as_deref(), Some("Fix Markdown Rendering"));
     assert_eq!(trace::list_sessions(traces.path())[0].slug.as_deref(), Some("Fix Markdown Rendering"));
-    // The title request never reaches the session's own history or model.
     assert!(provider.requests().iter().all(|r| r.iter().all(|m| !matches!(m, Message::System { content } if content.contains("2 to 5 word")))));
     agent.run_turn("again".into(), sink, CancellationToken::new()).await;
     assert_eq!(namer.requests().len(), 1, "named once");
@@ -435,7 +425,6 @@ async fn ask_is_offered_only_when_someone_can_answer() {
     let dir = tempfile::tempdir().unwrap();
     let provider = Arc::new(ScriptedProvider::new([Message::assistant("a", vec![]), Message::assistant("b", vec![])]));
 
-    // Headless agent: no Questions handle, so AskTool is not registered.
     let mut headless = Agent::new(AgentOptions {
         provider: provider.clone(),
         tools: Arc::new(tools::builtin()),
@@ -451,7 +440,6 @@ async fn ask_is_offered_only_when_someone_can_answer() {
     let (sink, _) = collecting_sink();
     headless.run_turn("headless".into(), sink, CancellationToken::new()).await;
 
-    // Interactive agent: Questions is injected into AskTool and wired onto the agent.
     let questions = Arc::new(rdsh::tools::ask::Questions::default());
     let mut interactive_tools = tools::builtin();
     interactive_tools.add(Arc::new(rdsh::tools::ask::AskTool::new(questions.clone())));
@@ -583,13 +571,11 @@ async fn contiguous_parallel_tool_calls_batch_around_non_parallel_calls() {
     assert_eq!(out.text, "done");
 
     let events = log.lock().unwrap().clone();
-    // Both r1 and r2 must finish before w1 starts, and w1 must finish before r3 starts.
     let pos = |label: &str| events.iter().position(|e| e == label).unwrap_or_else(|| panic!("missing {label} in {events:?}"));
     assert!(pos("end:r1") < pos("start:w1"), "{events:?}");
     assert!(pos("end:r2") < pos("start:w1"), "{events:?}");
     assert!(pos("end:w1") < pos("start:r3"), "{events:?}");
 
-    // Tool outputs are recorded in original call order.
     let tool_results: Vec<String> = agent
         .history()
         .iter()

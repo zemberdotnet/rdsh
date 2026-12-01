@@ -1,12 +1,8 @@
-// A file opened from the chat: its diff against HEAD (or the default branch) or the whole file
-// with changed lines marked. Drawn with the transcript's rows.
-
 import { diffRows, type Row, type Seg } from "./layout.ts";
 import type { Base, DiffLine, FileDiff } from "./proto.ts";
 import type { Cursor, Entry } from "./session.ts";
 import { pairRanges } from "./worddiff.ts";
 
-/** Rows of a file view belong to no transcript entry. */
 const NO_ENTRY: Entry = { id: -1, k: "info", text: "", collapsed: false, streaming: false, v: 0 };
 
 export class FileView {
@@ -14,15 +10,11 @@ export class FileView {
   /** The session's directory, which `read_file` resolves against. */
   cwd: string;
   file: FileDiff;
-  /** Whole file (true) or only the hunks (false). */
   full: boolean;
   base: Base;
   cur: Cursor = { row: 0, col: 0, top: 0, follow: false, want: null };
-  /** The diff line each row shows (null for the title row). */
   lineOf: (DiffLine | null)[] = [];
-  /** A line number to put the cursor on once rows are laid out; "first" for the first change. */
   private jump: number | "first" | null;
-  /** Memoized rows keyed on `(file, full, W, commentedKey)`. */
   private cache: {
     file: FileDiff;
     full: boolean;
@@ -41,7 +33,6 @@ export class FileView {
     this.jump = line ?? "first";
   }
 
-  /** Shows a freshly loaded copy, keeping the line under the cursor. */
   replace(file: FileDiff) {
     this.jump = this.currentLine();
     this.file = file;
@@ -53,7 +44,6 @@ export class FileView {
     this.full = !this.full;
   }
 
-  /** Line number under the cursor: the new side, else the old one. */
   currentLine(): number | null {
     const l = this.lineOf[this.cur.row];
     return l ? (l.new ?? l.old) : null;
@@ -67,7 +57,6 @@ export class FileView {
     return `${f.rel} — ${state}${f.base ? ` vs ${f.base}` : ""} — ${this.full ? "file" : "diff"} view`;
   }
 
-  /** Rows for width `W`: a title, then one or more rows per line (long lines wrap). Memoized on `(file, full, W, commented)`. */
   rows(W: number, commented: Set<number> = new Set()): Row[] {
     const commentedKey = commented.size === 0 ? "" : [...commented].sort((a, b) => a - b).join(",");
     let rows: Row[];
@@ -90,7 +79,6 @@ export class FileView {
         lineOf.push(line);
       };
       push({ g: ["  ", ""], segs: [[this.title(), "b"]], bg: "code" }, null);
-      // Within each run of changes, removed and added lines pair up to mark the words that changed.
       const words = this.full ? new Map() : pairRanges(src, (l) => (l.kind === "Del" ? "del" : l.kind === "Add" ? "add" : "other"), (l) => l.text);
       for (const l of src) {
         if (l.kind === "Hunk") {
@@ -100,7 +88,6 @@ export class FileView {
         const kind = l.kind === "Del" ? "del" : l.kind === "Add" ? "add" : "ctx";
         const n = l.kind === "Del" ? l.old : l.new;
         diffRows(kind, l.text, n, lang, W, words.get(l)).forEach((r, i) => {
-          // A queued comment on the line marks it.
           const g: Seg = i === 0 && n != null && commented.has(n) ? ["● ", "orange"] : r.g ?? ["  ", ""];
           push({ ...r, g }, l);
         });
@@ -122,7 +109,6 @@ export class FileView {
     return rows;
   }
 
-  /** Rows where hunks (diff view) or runs of added lines (file view) start. */
   blocks(): number[] {
     return this.lineOf.flatMap((l, i) => {
       if (!l) return [];

@@ -50,16 +50,13 @@ use crate::{
     self_update::{self, ExecutableStamp},
 };
 
-/// A hub the page can reach.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct HostSpec {
     pub name: String,
-    /// The hub on this machine; its sessions' files are local.
     pub local: bool,
     /// Directory for new sessions; also limits the rail to sessions from it.
     pub dir: Option<String>,
-    /// SSH destination of a remote host.
     #[serde(skip)]
     pub ssh: Option<String>,
 }
@@ -72,10 +69,8 @@ impl HostSpec {
 
 pub type HubLink = (UnboundedSender<Request>, Receiver<Notice>);
 
-/// Opens a connection to a host's hub (starting it if needed).
 pub type Connector = Arc<dyn Fn(HostSpec) -> BoxFuture<'static, Result<HubLink>> + Send + Sync>;
 
-/// What the page needs besides the hubs.
 #[derive(Clone)]
 pub struct Settings {
     /// Default directory for new local sessions; the local rail lists sessions from it.
@@ -88,10 +83,8 @@ pub struct Settings {
     pub assets_dir: Option<PathBuf>,
 }
 
-/// Why [`serve_managed`] returned.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ServeExit {
-    /// Listener stopped normally.
     Stopped,
     /// Restart requested (by `:restart` or a changed binary on disk); caller should `exec_self`.
     RestartWeb,
@@ -161,7 +154,6 @@ impl Shared {
     }
 }
 
-/// Scope of an `In::Restart` request from the page.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
@@ -172,19 +164,15 @@ enum RestartScope {
     Host(usize),
 }
 
-/// Page → this server.
 #[derive(Debug, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(rename = "ClientMsg"))]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum In {
     Request { host: usize, request: Request },
-    /// `:host DEST[:DIR]` typed in the page.
     AddHost { spec: String },
-    /// `:restart [all|web]` typed in the page.
     Restart { scope: RestartScope },
 }
 
-/// This server → page.
 #[derive(Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(rename = "ServerMsg"))]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -238,7 +226,6 @@ pub fn load_token(dir: &Path) -> Result<String> {
     Ok(token)
 }
 
-/// Binds 127.0.0.1:`port`, or any free port when `port` is taken and `fallback` allows it.
 pub async fn bind(port: u16, fallback: bool) -> Result<TcpListener> {
     match TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await {
         Ok(l) => Ok(l),
@@ -247,20 +234,16 @@ pub async fn bind(port: u16, fallback: bool) -> Result<TcpListener> {
     }
 }
 
-/// The URL that logs a browser in.
 pub fn login_url(listener: &TcpListener, token: &str) -> Result<String> {
     let port = listener.local_addr()?.port();
     Ok(format!("http://127.0.0.1:{port}/?t={token}"))
 }
 
-/// Serves until the listener fails or a restart is triggered.
 pub async fn serve(listener: TcpListener, settings: Settings, connector: Connector, token: String) -> Result<()> {
     let _ = serve_managed(listener, settings, connector, token, false).await?;
     Ok(())
 }
 
-/// Serves the browser UI and WebSocket relay, optionally watching the current executable for
-/// rebuilds (every 2s) and `settings.assets_dir` for live asset reloads (every 500ms).
 pub async fn serve_managed(
     listener: TcpListener,
     settings: Settings,
@@ -394,7 +377,6 @@ async fn guard(State(s): State<Arc<Shared>>, req: HttpRequest, next: Next) -> Re
     next.run(req).await
 }
 
-/// `<label>.localhost:<port>`, the label of letters, digits and dashes.
 fn is_frame_host(host: &str, port: u16) -> bool {
     host.strip_suffix(&format!(".localhost:{port}"))
         .is_some_and(|l| !l.is_empty() && l.len() <= 63 && l.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-'))
@@ -497,7 +479,6 @@ fn restart_matching_hubs(links: &Links, hosts: &[HostSpec], local_only: bool) {
     }
 }
 
-/// One page: hub notices out, requests in, until the page goes away.
 async fn relay(socket: WebSocket, s: Arc<Shared>) {
     let (mut sink, mut stream) = socket.split();
     let (out_tx, mut out_rx) = mpsc::unbounded_channel::<String>();
@@ -608,9 +589,6 @@ async fn relay(socket: WebSocket, s: Arc<Shared>) {
     writer.abort();
 }
 
-/// Connects host `i` and forwards its notices until the connection ends.
-/// Delays between reconnect attempts after a hub connection ends (a `:restart`, a crash,
-/// or an initial failure when a host is temporarily unreachable).
 const RECONNECT_DELAYS_MS: [u64; 4] = [200, 500, 1000, 2000];
 const RECONNECT_ATTEMPTS: usize = 32;
 
@@ -621,7 +599,6 @@ fn handle_hub_notice(
     restart_asked: &mut bool,
     out: &UnboundedSender<String>,
 ) -> bool {
-    // A hub with a strictly older semver than this binary is asked to drain and restart.
     // Never compare `build_id` across hosts: per-host binary watching prevents cross-machine loops.
     if let Notice::Hello { version, .. } = n
         && !*restart_asked
@@ -709,7 +686,6 @@ async fn link_host(i: usize, spec: HostSpec, connector: Connector, links: Links,
     }
 }
 
-/// The page: its own scripts and styles, the fonts, its WebSocket, and diagram frames.
 fn page_csp(port: u16) -> String {
     let [a, b] = allowed_hosts(port);
     format!(
@@ -875,7 +851,6 @@ mod tests {
         assert_eq!(welcome["build_id"], self_update::BUILD_ID);
         assert_eq!(welcome["asset_hash"], expected_hash);
 
-        // Modify an asset file on disk; server must broadcast `reload_assets` with the new hash.
         std::fs::write(assets.join("app.js"), "console.log('v2');").unwrap();
         let new_hash = self_update::asset_hash_dir(&assets);
         assert_ne!(new_hash, expected_hash);
@@ -906,8 +881,6 @@ mod tests {
                 }
                 let (req_tx, mut req_rx) = mpsc::unbounded_channel::<Request>();
                 let (ntx, nrx) = mpsc::channel::<Notice>(16);
-                // First successful connect reports an older semver (triggers 1 restart).
-                // Subsequent connect reports same semver with a DIFFERENT build_id (must NOT restart).
                 let (ver, bid) = if n == 1 {
                     ("0.1.0", "0.1.0-old-1")
                 } else {
@@ -921,7 +894,6 @@ mod tests {
                     while let Some(r) = req_rx.recv().await {
                         if matches!(r, Request::Restart) {
                             restarts.fetch_add(1, Ordering::SeqCst);
-                            // Simulate old hub exiting so link_host reconnects.
                             break;
                         }
                     }
@@ -935,12 +907,10 @@ mod tests {
         let spec = HostSpec { name: "box".into(), local: false, dir: None, ssh: Some("box".into()) };
         let task = tokio::spawn(link_host(0, spec, connector, links, out_tx));
 
-        // 1. Initial failure sends Disconnected with reason, then retries.
         let first: Value = serde_json::from_str(&tokio::time::timeout(Duration::from_secs(2), out_rx.recv()).await.unwrap().unwrap()).unwrap();
         assert_eq!(first["type"], "disconnected");
         assert!(first["reason"].as_str().unwrap().contains("temporary ssh outage"));
 
-        // 2. Retry succeeds, receives Hello 0.1.0 -> sends Request::Restart -> disconnects -> reconnects to 0.2.0 (different build_id).
         let mut hellos = Vec::new();
         let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
         while hellos.len() < 2 {
@@ -952,7 +922,6 @@ mod tests {
         }
         assert_eq!(hellos, ["0.1.0", env!("CARGO_PKG_VERSION")]);
 
-        // Wait briefly to confirm different build_id on same version does NOT trigger a second restart.
         tokio::time::sleep(Duration::from_millis(150)).await;
         assert_eq!(restarts.load(Ordering::SeqCst), 1, "only older semver triggered restart; differing build_id must never loop");
         assert_eq!(attempts.load(Ordering::SeqCst), 3);
@@ -986,7 +955,6 @@ mod tests {
 
             let mut w = connect_ws(port, &token).await;
             let _welcome = next_json(&mut w).await;
-            // Wait until both hosts say hello so both links are populated.
             let mut hellos = 0;
             while hellos < 2 {
                 let v = next_json(&mut w).await;
@@ -1056,7 +1024,6 @@ mod tests {
             }
         }
 
-        // Replace binary on disk.
         let staged = dir.path().join("rdsh.new");
         std::fs::write(&staged, b"exe-v2").unwrap();
         std::fs::rename(&staged, &fake_exe).unwrap();

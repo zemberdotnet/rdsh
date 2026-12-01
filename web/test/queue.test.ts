@@ -117,7 +117,6 @@ test("Ctrl-Enter sends the prompt, then starts the whole queue now", () => {
   keys.insertKey({ key: "Enter", ctrlKey: true } as KeyboardEvent);
   assert.deepEqual(requests.map((r) => r.type), ["send", "run_queued_now"]);
   assert.match(app.flash ?? "", /3 waiting messages start now/);
-  // Nothing typed but messages waiting: just hurry them.
   requests.splice(0);
   keys.insertKey({ key: "Enter", ctrlKey: true } as KeyboardEvent);
   assert.deepEqual(requests, [{ type: "run_queued_now", session_id: "s1" }]);
@@ -160,7 +159,6 @@ test("Tab completes the path before the cursor, and several matches open a menu"
   notice({ type: "path_completions", request_id: 1, paths: ["src/main.rs"] });
   assert.equal(input.value, "look at src/main.rs");
 
-  // Several: the shared part goes in, then the menu's pick replaces it.
   input.value = "open sr";
   tab();
   notice({ type: "path_completions", request_id: 2, paths: ["src/tui/app.rs", "src/tui/mod.rs"] });
@@ -169,7 +167,6 @@ test("Tab completes the path before the cursor, and several matches open a menu"
   pick("src/tui/mod.rs");
   assert.equal(input.value, "open src/tui/mod.rs");
 
-  // A stale answer (the user kept typing) leaves the prompt alone.
   input.value = "x/";
   tab();
   input.value = "something else";

@@ -1,6 +1,4 @@
-// Runs inside a diagram frame: sandboxed (opaque origin), on another site than the page (its own
-// process), under a CSP that allows no network. The page sends the model's script once with
-// `run`; this sets up the canvas, runs it, and talks back only through postMessage.
+// Runs inside a sandboxed diagram iframe (opaque origin, separate site/process, no-network CSP).
 
 declare const d3: any;
 
@@ -35,7 +33,6 @@ function report(message: string) {
 window.onerror = (m) => report(String(m));
 window.addEventListener("unhandledrejection", (e) => report(String(e.reason)));
 
-/** Pan and zoom: from keys typed here, or from the page while it has the focus. */
 function act(k: string): boolean {
   const s = 60;
   const t = svg.transition().duration(140);

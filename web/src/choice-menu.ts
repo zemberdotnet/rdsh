@@ -9,7 +9,6 @@ export interface Choice<T> {
 type ChoiceKey = Pick<KeyboardEvent, "key" | "keyCode" | "isComposing" | "defaultPrevented" | "ctrlKey" | "shiftKey" | "altKey" | "metaKey">;
 type Action = "next" | "previous" | "accept" | "dismiss";
 
-/** Maps only the menu's keys, leaving typing, text selection and other shortcuts alone. */
 export function choiceMenuAction(e: ChoiceKey): Action | null {
   // Some IME keydowns (including confirmation) arrive outside isComposing with code 229.
   if (e.defaultPrevented || e.isComposing || e.keyCode === 229 || e.altKey || e.metaKey) return null;
@@ -42,7 +41,6 @@ interface Menu<T> {
 let nextId = 0;
 const clamp = (n: number, min: number, max: number) => Math.max(min, Math.min(n, max));
 
-/** Link a focused textbox to the list without changing its role or losing any prior attrs. */
 function linkOwner(owner: HTMLElement, id: string): () => void {
   const attrs = ["aria-controls", "aria-activedescendant"];
   const combobox = owner.getAttribute("role") === "combobox";
@@ -71,7 +69,6 @@ export class ChoiceMenu<T> {
     return this.menu !== null;
   }
 
-  /** Replaces any current popup and selects the first row. `owner` can be the focused textbox. */
   show(anchor: HTMLElement, choices: readonly Choice<T>[], onPick: (value: T) => void, options?: { empty?: string; owner?: HTMLElement }): void {
     this.close();
     const doc = anchor.ownerDocument;
@@ -132,7 +129,6 @@ export class ChoiceMenu<T> {
     menu.el.remove();
   }
 
-  /** True for the popup itself and its contents, not the anchor or textbox. */
   has(target: EventTarget | null): boolean {
     const el = this.menu?.el;
     const NodeClass = el?.ownerDocument.defaultView?.Node;
@@ -156,7 +152,6 @@ export class ChoiceMenu<T> {
     return true;
   }
 
-  /** Call after moving the anchor or changing the viewport. */
   position(): void {
     const menu = this.menu;
     if (!menu) return;

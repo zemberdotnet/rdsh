@@ -1,6 +1,3 @@
-// One session as the page shows it: transcript entries built from history and live agent
-// events.
-
 import type { Comment } from "./comments.ts";
 import type { AgentEvent, Ask, Message, QueuedTurn, Snapshot, Usage } from "./proto.ts";
 
@@ -19,13 +16,10 @@ export interface Tool {
   output: string;
   children: string[];
   dur: number | null;
-  /** `task` calls: the subagent's session, which Enter opens. */
   session?: string;
-  /** `edit_file` calls: what was replaced, drawn as a diff. */
   edit?: { path: string; old: string; new: string; line?: number };
 }
 
-/** Edits longer than this many diff lines start folded. */
 export const COLLAPSED_EDIT_LINES = 40;
 
 export type Kind = "user" | "assistant" | "reasoning" | "tool" | "info" | "error";
@@ -51,7 +45,6 @@ export interface QueueEdit {
   now?: boolean;
 }
 
-/** Calls out of the session for state that lives elsewhere (the rail's live subagents). */
 export interface Hooks {
   subStarted(id: string, parent: string, title: string): void;
   subState(id: string, state: "done" | "failed"): void;
@@ -71,12 +64,9 @@ export class SessionView {
   draft = "";
   queued: QueuedTurn[] = [];
   queueEdit: QueueEdit | null = null;
-  /** Review comments waiting to go out with this session's next message. */
   comments: Comment[] = [];
-  /** An `ask` call waiting for the user. */
   question: { callId: string; ask: Ask } | null = null;
   cur: Cursor = { row: 0, col: 0, top: 0, follow: true, want: null };
-  /** Bumped when entries are added or changed. */
   v = 0;
   private streamingText: Entry | null = null;
   private streamingReasoning: Entry | null = null;
@@ -178,7 +168,6 @@ export class SessionView {
     let e = reasoning ? this.streamingReasoning : this.streamingText;
     if (!e) {
       if (!reasoning && this.streamingReasoning) {
-        // Reasoning ends when visible text starts.
         this.streamingReasoning.streaming = false;
         this.touch(this.streamingReasoning);
         this.streamingReasoning = null;
@@ -346,7 +335,7 @@ function toolEntry(callId: string, name: string, args: string, summary?: string)
   return t;
 }
 
-/** One-line summary of a tool call's arguments (src/tools/mod.rs `summarize`). */
+/** Mirrors `summarize` in `src/tools/mod.rs`. */
 export function summarize(name: string, args: string): string {
   let a: Record<string, unknown> = {};
   try {

@@ -128,25 +128,21 @@ test("FileView.rows() memoizes on (file, full, W, commented) and invalidates whe
   const r2 = fv.rows(80);
   assert.strictEqual(r1, r2, "repeated call at same width returns exact cached Row[]");
 
-  // Different Set instances with identical line numbers hit the cache regardless of insertion order.
   const c1 = fv.rows(80, new Set([2, 1]));
   const c2 = fv.rows(80, new Set([1, 2]));
   assert.notStrictEqual(c1, r1, "changing commented lines recomputes");
   assert.strictEqual(c1, c2, "equivalent commented sets hit the cache");
   assert.ok(c1.some((r) => r.g[0] === "● " && r.text.includes("fn b2")), "commented line is marked");
 
-  // Width change invalidates cache.
   const w40 = fv.rows(40, new Set([1, 2]));
   assert.notStrictEqual(w40, c1, "changing width recomputes");
   assert.strictEqual(w40, fv.rows(40, new Set([1, 2])), "new width is cached");
 
-  // Toggling full/diff view invalidates cache.
   fv.toggleFull();
   const fullRows = fv.rows(40, new Set([1, 2]));
   assert.notStrictEqual(fullRows, w40, "toggling full view recomputes");
   assert.strictEqual(fullRows, fv.rows(40, new Set([1, 2])), "full view is cached");
 
-  // Replacing the file invalidates cache.
   const updated: FileDiff = { ...diff, added: 2 };
   fv.replace(updated);
   const replaced = fv.rows(40, new Set([1, 2]));

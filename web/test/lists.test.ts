@@ -43,7 +43,6 @@ test("F lists changed files; Enter opens one and q comes back to the list", () =
   assert.match(app.rows[0].text, /Changed files/, "back to the list");
   press("q");
   assert.equal(app.listView, null);
-  // A clean tree says so instead of opening an empty list.
   press("F");
   notice({ type: "changed_files", cwd: "/p", files: [] });
   assert.equal(app.listView, null);
@@ -63,7 +62,6 @@ test(":model opens a picker on the current model; Enter picks for the next turn"
   assert.equal(app.cur.model, "gpt-6.2-sol");
   assert.equal(app.listView, null);
   assert.equal(app.flash, "model gpt-6.2-sol from the next turn");
-  // Naming one still works, and an unlisted model shows in the picker.
   app.runCommand("model qwen3");
   app.runCommand("model");
   assert.equal(app.listView?.items[app.listView.sel].label, "qwen3");

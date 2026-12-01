@@ -8,7 +8,7 @@ use serde_json::Value;
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
-/// One function call requested by the model. `arguments` is the raw JSON text.
+/// `arguments` is the raw JSON text.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct ToolCall {
@@ -17,7 +17,7 @@ pub struct ToolCall {
     pub arguments: String,
 }
 
-/// A conversation message. This is also the persisted form inside traces.
+/// Also the persisted form inside traces.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(tag = "role", rename_all = "snake_case")]
@@ -69,7 +69,6 @@ impl Message {
     }
 }
 
-/// A tool definition offered to the model.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ToolSpec {
     pub name: String,
@@ -77,7 +76,6 @@ pub struct ToolSpec {
     pub parameters: Value,
 }
 
-/// Token accounting for one or more requests.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Usage {
@@ -96,7 +94,6 @@ impl std::ops::AddAssign for Usage {
     }
 }
 
-/// Incremental output while a completion streams.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Delta {
     Text(String),
@@ -104,7 +101,7 @@ pub enum Delta {
     ToolCall { name: String },
 }
 
-/// A finished model response; `message` is always `Message::Assistant`.
+/// `message` is always `Message::Assistant`.
 #[derive(Clone, Debug)]
 pub struct Completion {
     pub message: Message,
@@ -128,7 +125,6 @@ pub enum Effort {
 impl Effort {
     pub const ALL: [Effort; 4] = [Effort::Off, Effort::Low, Effort::High, Effort::Max];
 
-    /// The next level, wrapping from `Max` back to `Off`.
     pub fn next(self) -> Self {
         Self::ALL[(self as usize + 1) % Self::ALL.len()]
     }
@@ -156,20 +152,13 @@ pub struct Request<'a> {
 
 pub type DeltaSink<'a> = &'a (dyn Fn(Delta) + Send + Sync);
 
-/// A chat-completion backend. Dropping the returned future cancels the request.
+/// Dropping the returned future cancels the request.
 pub trait Provider: Send + Sync {
     fn model(&self) -> &str;
 
-    /// Runs one completion, reporting streamed output through `on_delta`.
-    ///
-    /// @param req conversation and tool definitions.
-    /// @param on_delta receives text, reasoning and tool-call deltas as they arrive.
-    /// @returns the assembled assistant message.
     fn complete<'a>(&'a self, req: Request<'a>, on_delta: DeltaSink<'a>) -> BoxFuture<'a, Result<Completion>>;
 }
 
-/// A deterministic provider for tests and demos: replays queued assistant messages and
-/// records every request it receives.
 #[derive(Default)]
 pub struct ScriptedProvider {
     responses: Mutex<VecDeque<Message>>,
@@ -185,7 +174,6 @@ impl ScriptedProvider {
         Self { responses: Mutex::new(responses.into_iter().collect()), ..Default::default() }
     }
 
-    /// Waits `delay` before answering each request (to exercise cancellation and concurrency).
     pub fn with_delay(mut self, delay: Duration) -> Self {
         self.delay = Some(delay);
         self
@@ -195,22 +183,18 @@ impl ScriptedProvider {
         self.responses.lock().unwrap().push_back(m);
     }
 
-    /// Message lists of every request so far.
     pub fn requests(&self) -> Vec<Vec<Message>> {
         self.requests.lock().unwrap().clone()
     }
 
-    /// Names of the tools offered in every request so far.
     pub fn tool_names(&self) -> Vec<Vec<String>> {
         self.tools.lock().unwrap().clone()
     }
 
-    /// Thinking effort of every request so far.
     pub fn efforts(&self) -> Vec<Effort> {
         self.efforts.lock().unwrap().clone()
     }
 
-    /// Model override of every request so far.
     pub fn models(&self) -> Vec<Option<String>> {
         self.models.lock().unwrap().clone()
     }

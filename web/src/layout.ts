@@ -1,19 +1,12 @@
-// Text onto a character grid: wrapping, markdown, code highlighting and tables, and transcript
-// entries to rows. Pure functions, so tests run them without a browser.
-
 import { COLLAPSED_REASONING_LINES, type Entry } from "./session.ts";
 import { diffLines, mark as markRanges, pairRanges } from "./worddiff.ts";
 
-/** A run of text with CSS classes and an optional HTTP(S) link target. */
 export type Seg = [text: string, cls: string, href?: string];
 
 export interface Line {
   segs: Seg[];
-  /** Background class for the whole row. */
   bg?: string;
-  /** Gutter text (2 columns) and its class. */
   g?: Seg;
-  /** A row reserved for a diagram: which one and which of its rows. */
   dia?: Diagram;
   diaRow?: number;
 }
@@ -21,11 +14,9 @@ export interface Line {
 export interface Row extends Line {
   g: Seg;
   e: Entry;
-  /** Plain text of `segs`, for motions and search. */
   text: string;
 }
 
-/** A D3 diagram from a ```d3 block: its script runs in a sandboxed frame. */
 export interface Diagram {
   key: string;
   script: string;
@@ -62,11 +53,6 @@ function webUrl(dest: string): string | undefined {
   try { return new URL(dest).href; } catch { return; }
 }
 
-/**
- * Looks up path-like words on the session's host while laying out, so only files that exist
- * there become links (`something/else` stays text). The App keeps the answers per host and
- * directory and asks the hub about new words after each layout.
- */
 export interface PathLinks {
   /** The file's absolute path; null when it is not a file; undefined while unknown (asked). */
   lookup(path: string): string | null | undefined;
@@ -74,38 +60,32 @@ export interface PathLinks {
   epoch: number;
 }
 
-/** A path, then up to two `:N` parts (`src/a.rs:12:5`). */
 const PATH = /[~\w./@+\-]+(?::\d+){0,2}/g;
 
-/** Splits `src/a.rs:12:5` into the path and its line. */
 export function splitLine(s: string): [string, number | undefined] {
   const [p, l] = s.split(":");
   const n = Number(l);
   return [p, l && Number.isInteger(n) && n > 0 ? n : undefined];
 }
 
-/** Worth asking the host about: has a `/` or an extension, and is not just dots and slashes. */
 export function pathLike(p: string): boolean {
   return p.length >= 2 && (p.includes("/") || /\.[A-Za-z]\w*$/.test(p)) && !/^[./]+$/.test(p) && !/^\w+:\/\//.test(p);
 }
 
 export const fileHref = (abs: string, line?: number) => `rdsh-file:${abs}${line ? `#L${line}` : ""}`;
 
-/** The file and line of a `fileHref` link, or null for any other link. */
 export function parseFileHref(href: string): { path: string; line?: number } | null {
   if (!href.startsWith("rdsh-file:")) return null;
   const m = href.slice(10).match(/^(.*?)(?:#L(\d+))?$/)!;
   return { path: m[1], line: m[2] ? Number(m[2]) : undefined };
 }
 
-/** A path-like markdown link target that is a file on the host. */
 function fileTarget(dest: string, links?: PathLinks): string | undefined {
   const [p, line] = splitLine(dest);
   const abs = links && pathLike(p) ? links.lookup(p) : null;
   return abs ? fileHref(abs, line) : undefined;
 }
 
-/** Inline markdown: `code`, **bold**, *italic*, [links](url), and bare HTTP(S) URLs. */
 export function inline(text: string, base = "", links?: PathLinks): Seg[] {
   return linkedText(text, base, INLINE, links);
 }
@@ -116,7 +96,6 @@ function linkedText(text: string, base = "", pattern = BARE_URL, links?: PathLin
   const add = (t: string, href?: string) => {
     if (t) out.push(href ? [t, `${base} link`.trim(), href] : [t, base]);
   };
-  // Plain text: link the paths the host confirmed are files.
   const plain = (t: string) => {
     if (!links) return add(t);
     let at = 0;
@@ -153,12 +132,6 @@ function linkedText(text: string, base = "", pattern = BARE_URL, links?: PathLin
   return out;
 }
 
-/**
- * Greedy word wrap of styled segments into lines of at most `W` columns.
- *
- * @param first prefix of the first line (a bullet), styled `pcls`.
- * @param rest prefix of the following lines (the hanging indent).
- */
 export function wrap(segs: Seg[], W: number, first = "", rest = " ".repeat(first.length), pcls = "dim", bg?: string): Line[] {
   const toks: Seg[] = [];
   for (const [t, ...style] of segs) for (const p of t.split(/(\s+)/)) if (p) toks.push([p, ...style]);
@@ -200,7 +173,6 @@ export function wrap(segs: Seg[], W: number, first = "", rest = " ".repeat(first
 const KW = new Set(("fn let mut pub struct enum impl use mod match if else for while loop return async await const static self Self crate " +
   "in as where move ref type trait dyn function var new of true false null undefined None Some Ok Err def class import from export").split(" "));
 
-/** Small keyword/string/number/comment highlighter for fenced code. */
 export function highlight(code: string, lang: string): Seg[] {
   const hash = /^(sh|bash|fish|zsh|toml|py|python|yaml|yml|nix)$/.test(lang);
   const re = hash
@@ -219,7 +191,6 @@ export function highlight(code: string, lang: string): Seg[] {
   return out;
 }
 
-/** Splits `s` into pieces of at most `n` characters (at least one piece). */
 export function chunks(s: string, n: number): string[] {
   if (!s) return [""];
   const out: string[] = [];
@@ -227,7 +198,6 @@ export function chunks(s: string, n: number): string[] {
   return out;
 }
 
-/** Fixed-width wrapping that preserves spaces and link targets in tool output. */
 export function* chunkSegs(segs: Seg[], width: number): Generator<Seg[]> {
   let row: Seg[] = [];
   let col = 0;
@@ -280,11 +250,6 @@ export function table(lines: string[], W: number, links?: PathLinks): Line[] {
 
 const DEFAULT_DIAGRAM_ROWS = 18;
 
-/**
- * Markdown to lines. A closed ```d3 block becomes a diagram (`// rows: N` sets the height,
- * `// title: …` the caption). An open one shows a placeholder, animated when `streamSpin`
- * is supplied for a live response.
- */
 export function markdown(text: string, W: number, key = "", streamSpin?: number, links?: PathLinks): Line[] {
   const L = text.split("\n");
   const out: Line[] = [];
@@ -351,7 +316,6 @@ export function markdown(text: string, W: number, key = "", streamSpin?: number,
       continue;
     }
     if (!l.trim()) {
-      // One blank row however many blank lines.
       if (out.length && out[out.length - 1].segs.length) out.push({ segs: [] });
       i++;
       continue;
@@ -366,12 +330,10 @@ export function markdown(text: string, W: number, key = "", streamSpin?: number,
 
 const cache = new WeakMap<Entry, { v: number; W: number; spin: number; epoch: number; rows: Row[] }>();
 
-/** True when an entry's rendered output changes with `spin`. */
 export function isEntryAnimating(e: Entry): boolean {
   return e.tool?.status === "run" || (e.k === "assistant" && e.streaming && /(?:```|~~~)\s*d3\b/.test(e.text));
 }
 
-/** Rows of one entry (cached with precomputed plain `text` until entry, width, or path epoch changes), ending with a spacer. */
 export function entryLines(e: Entry, W: number, spin: number, links?: PathLinks): Row[] {
   const animating = isEntryAnimating(e);
   const c = cache.get(e);
@@ -430,13 +392,8 @@ function build(e: Entry, W: number, spin: number, links?: PathLinks): Line[] {
 }
 
 const COLLAPSED_OUTPUT = 4;
-/** Line-number column of diffs: four digits and a space. */
 export const NUM_W = 5;
 
-/**
- * Rows of one diff line: `- `/`+ ` gutter, a line number, the code highlighted for its language,
- * the changed words marked, and the row tinted; long lines wrap under the number column.
- */
 export function diffRows(kind: "ctx" | "del" | "add", text: string, num: number | null, lang: string, W: number, ranges?: [number, number][]): Line[] {
   const cls = kind === "del" ? "delw" : "addw";
   const code = ranges?.length ? markRanges(highlight(text, lang), ranges, cls) : highlight(text, lang);
@@ -452,7 +409,6 @@ export function diffRows(kind: "ctx" | "del" | "add", text: string, num: number 
   return out;
 }
 
-/** The diff of an `edit_file` call, numbered from structured metadata or (for history) its output. */
 function editLines(edit: { path: string; old: string; new: string; line?: number }, output: string, W: number, collapsed: boolean): Line[] {
   const lang = edit.path.split(".").pop() ?? "";
   const ops = diffLines(edit.old, edit.new);
@@ -472,7 +428,6 @@ function editLines(edit: { path: string; old: string; new: string; line?: number
 }
 const COLLAPSED_EDIT = 12;
 
-/** All rows of a transcript, without the spacer after the last entry. */
 export function layout(entries: Entry[], W: number, spin: number, links?: PathLinks): Row[] {
   const rows: Row[] = [];
   for (const e of entries) {

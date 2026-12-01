@@ -16,7 +16,6 @@ use crate::{
     trace::Trace,
 };
 
-/// Everything a subagent needs besides its prompt.
 pub struct Task {
     pub provider: Arc<dyn Provider>,
     /// Subagent tools; excludes `task`, so delegation is one level deep.

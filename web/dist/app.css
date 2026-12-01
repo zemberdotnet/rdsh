@@ -9,7 +9,6 @@
 :root {
   --bg: #282828; --fg: #ebdbb2; --fg-dim: #a89984; --gray: #928374;
   --panel: #3c3836; --sel: #504945; --code: #32302f;
-  /* Diff rows, and the changed part within them. */
   --add-bg: #2f3a1f; --del-bg: #45201d; --add-hi: #4a5c26; --del-hi: #6e2a24; --hunk-bg: #2a3533;
   --red: #fb4934; --green: #b8bb26; --yellow: #fabd2f; --blue: #83a598;
   --purple: #d3869b; --aqua: #8ec07c; --orange: #fe8019;
@@ -52,7 +51,6 @@ body {
 #status .r { flex: none; color: var(--gray); }
 .badge { color: var(--bg); font-weight: 700; }
 
-/* Text classes used by rows. */
 .dim { color: var(--gray); } .fgdim { color: var(--fg-dim); }
 .b { font-weight: 700; } .i { font-style: italic; }
 .user { background: var(--panel); }
@@ -78,11 +76,9 @@ body {
 #help .k { color: var(--aqua); }
 .rhead { background: transparent; }
 #rail .row { cursor: pointer; }
-/* Mode badges and the model name's color for each thinking effort. */
 .m-normal { background: var(--blue); } .m-insert { background: var(--green); }
 .m-visual, .m-vline { background: var(--orange); } .m-command, .m-search { background: var(--aqua); } .m-diagram { background: var(--purple); }
 .e-off { color: var(--gray); } .e-low { color: #8fc1e3; } .e-high { color: #4f86d9; } .e-max { color: #8c5ad8; }
-/* The form panel of an `ask` call, docked above the prompt. */
 #form { flex: none; max-height: 60vh; overflow: auto; border-top: 1px solid var(--yellow); background: var(--bg); padding: 0 1ch calc(var(--lh) / 2); }
 #form.sent { opacity: .55; pointer-events: none; }
 #form .fhead { display: flex; justify-content: space-between; color: var(--yellow); line-height: var(--lh); padding-top: calc(var(--lh) / 2); }
@@ -106,7 +102,6 @@ body {
 #form button:focus { outline: 1px solid var(--yellow); }
 .m-form { background: var(--yellow); }
 
-/* Anchored choice popup, in the same cells and palette as the prompt. */
 .choice-menu {
   position: fixed; z-index: 10; top: 0; left: 0;
   width: max-content; min-width: min(18ch, var(--choice-menu-width, 100vw));
@@ -124,7 +119,6 @@ body {
 .choice-menu-detail { flex: none; max-width: 50%; }
 .choice-menu-detail, .choice-menu-empty { color: var(--fg-dim); }
 .m-comment { background: var(--yellow); }
-/* The review comment editor, docked above the prompt like a form. */
 #comment { flex: none; border-top: 1px solid var(--yellow); background: var(--bg); padding: 0 1ch calc(var(--lh) / 2); }
 #comment .chead { color: var(--yellow); line-height: var(--lh); padding-top: calc(var(--lh) / 2); }
 #comment .cquote { color: var(--fg-dim); white-space: pre; overflow: hidden; max-height: calc(4 * var(--lh)); border-left: 2px solid var(--gray); padding-left: 1ch; margin: calc(var(--lh) / 4) 0; }

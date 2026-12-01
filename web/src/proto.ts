@@ -8,11 +8,7 @@ export const EFFORTS: Effort[] = ["off", "low", "high", "max"];
 export interface SystemTime { secs_since_epoch: number; nanos_since_epoch: number; }
 export const millis = (t: SystemTime) => t.secs_since_epoch * 1000 + Math.floor(t.nanos_since_epoch / 1e6);
 
-export type SessionInfo = { id: string, path: string, modified: SystemTime, parent: string | null, 
-/**
- * Working directory the session ran in.
- */
-cwd: string, 
+export type SessionInfo = { id: string, path: string, modified: SystemTime, parent: string | null, cwd: string, 
 /**
  * Whether the user has sent something. A trace with only `session_start` is not a session.
  */
@@ -39,21 +35,13 @@ export type ToolOutput = { content: string, is_error: boolean,
 /**
  * 1-based starting line of an `edit_file` change, when applicable.
  */
-edit_line?: number, 
-/**
- * Subagent session id spawned by a `task` call, when applicable.
- */
-subagent_session?: string, };
+edit_line?: number, subagent_session?: string, };
 
 export type AgentEvent = { "type": "turn_started", "data": { text: string, } } | { "type": "titled", "data": { title: string, } } | { "type": "text_delta", "data": string } | { "type": "reasoning_delta", "data": string } | { "type": "tool_call_streaming", "data": { name: string, } } | { "type": "assistant", "data": { message: Message, usage: Usage | null, } } | { "type": "tool_start", "data": { call: ToolCall, summary?: string, } } | { "type": "tool_end", "data": { call_id: string, output: ToolOutput, duration_ms: number, } } | { "type": "subagent_started", "data": { call_id: string, session_id: string, title: string, } } | { "type": "subagent", "data": { call_id: string, event: AgentEvent, } } | { "type": "response_length", "data": Routing } | { "type": "jobs_note", "data": { text: string, } } | { "type": "question", "data": { call_id: string, ask: Ask, } } | { "type": "answered", "data": { call_id: string, answer: Answer, } } | { "type": "warning", "data": string } | { "type": "turn_end", "data": { cancelled: boolean, error: string | null, } };
 
 export type QueuedTurn = { id: number, text: string, };
 
-export type Snapshot = { session_id: string, model: string, 
-/**
- * Working directory of the session on its host.
- */
-cwd: string, history: Array<Message>, turn: Array<AgentEvent>, running: boolean, usage: Usage, queued?: Array<QueuedTurn>, };
+export type Snapshot = { session_id: string, model: string, cwd: string, history: Array<Message>, turn: Array<AgentEvent>, running: boolean, usage: Usage, queued?: Array<QueuedTurn>, };
 
 export type Notice = { "type": "hello", version: string, build_id?: string, } | { "type": "sessions", recorded: Array<SessionInfo>, open: Array<string>, running: Array<string>, } | { "type": "opened", snapshot: Snapshot, } | { "type": "queue", session_id: string, queued: Array<QueuedTurn>, } | { "type": "queue_edited", session_id: string, turn_id: number, updated: boolean, } | { "type": "event", session_id: string, event: AgentEvent, } | { "type": "trace", session_id: string, cwd: string, history: Array<Message>, } | { "type": "file", file: FileDiff, } | { "type": "path_completions", request_id: number, paths: Array<string>, } | { "type": "resolved_paths", request_id: number, cwd: string, found: Array<[string, string]>, } | { "type": "changed_files", cwd: string, files: Array<[string, string]>, } | { "type": "restarting" } | { "type": "error", session_id: string | null, message: string, };
 
@@ -63,11 +51,7 @@ export type Request = { "type": "list" } | { "type": "new", cwd?: string | null,
  */
 diagrams?: boolean, } | { "type": "watch_queue" } | { "type": "edit_queued", session_id: string, turn_id: number, text: string, } | { "type": "answer", session_id: string, question_id: string, answer: Answer, } | { "type": "cancel", session_id: string, } | { "type": "run_queued_now", session_id: string, } | { "type": "close", session_id: string, } | { "type": "read_file", cwd: string, path: string, base?: Base, } | { "type": "complete_path", session_id: string, request_id: number, prefix: string, } | { "type": "resolve_paths", cwd: string, request_id: number, paths: Array<string>, } | { "type": "changed_files", cwd: string, } | { "type": "read_trace", session_id: string, } | { "type": "restart" };
 
-export type HostSpec = { name: string, 
-/**
- * The hub on this machine; its sessions' files are local.
- */
-local: boolean, 
+export type HostSpec = { name: string, local: boolean, 
 /**
  * Directory for new sessions; also limits the rail to sessions from it.
  */
@@ -79,17 +63,9 @@ export type RestartScope = "local" | "web" | "all" | { "host": number };
 
 export type ClientMsg = { "type": "request", host: number, request: Request, } | { "type": "add_host", spec: string, } | { "type": "restart", scope: RestartScope, };
 
-export type Ask = { 
-/**
- * Short heading for the whole questionnaire.
- */
-title?: string, forms: Array<Form>, };
+export type Ask = { title?: string, forms: Array<Form>, };
 
-export type Form = { title?: string, 
-/**
- * Context shown above the fields.
- */
-description?: string, fields: Array<Field>, };
+export type Form = { title?: string, description?: string, fields: Array<Field>, };
 
 export type Choice = { 
 /**
@@ -129,19 +105,11 @@ export type DiffLine = { kind: DiffKind,
  */
 text: string, old: number | null, new: number | null, };
 
-export type FileDiff = { path: string, 
-/**
- * Path relative to the working directory when possible.
- */
-rel: string, status: FileStatus, diff: Array<DiffLine>, 
+export type FileDiff = { path: string, rel: string, status: FileStatus, diff: Array<DiffLine>, 
 /**
  * Entire current file; lines added relative to HEAD have `Kind::Add`.
  */
-full: Array<DiffLine>, added: number, removed: number, 
-/**
- * Set when the file could not be read (binary, missing, permission, oversized).
- */
-error: string | null, 
+full: Array<DiffLine>, added: number, removed: number, error: string | null, 
 /**
  * Branch compared against (`origin/main`) when the base is the default branch; `None`
  * means HEAD, including when no default branch could be found.

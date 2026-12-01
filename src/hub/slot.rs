@@ -19,7 +19,6 @@ use super::{
     Hub, Notice, QueuedTurn, Snapshot, State,
 };
 
-/// A queued user turn and its original settings.
 pub(super) struct Turn {
     pub queued: QueuedTurn,
     pub effort: Effort,
@@ -72,8 +71,6 @@ impl Slot {
         self.pending.iter().map(|t| t.queued.clone()).collect()
     }
 
-    /// Records the agent's state at the start (`cancel` set) or end of a turn, cloning only
-    /// messages appended since the last boundary.
     pub fn turn_boundary(&mut self, agent: &Agent, cancel: Option<CancellationToken>) {
         let hist = agent.history();
         if hist.len() < self.history.len() {
@@ -103,12 +100,10 @@ pub(super) fn has_user_input(history: &[Message]) -> bool {
     history.iter().any(|m| matches!(m, Message::User { content } if !crate::tools::jobs::is_note(content)))
 }
 
-/// The first line of `text`, short enough for a rail row.
 pub(super) fn title_hint(text: &str) -> String {
     text.lines().find(|l| !l.trim().is_empty()).unwrap_or("").chars().take(80).collect()
 }
 
-/// First user message text from `history`, if any, shortened for a rail row.
 fn history_title(history: &[Message]) -> Option<String> {
     history.iter().find_map(|m| match m {
         Message::User { content } if !crate::tools::jobs::is_note(content) => Some(title_hint(content)),
@@ -138,8 +133,6 @@ impl Hub {
         Ok(newly_input)
     }
 
-    /// Folds the queue into its first turn (texts joined in order; the newest turn's settings
-    /// win) and interrupts the running turn, so the merged message starts next.
     pub(super) fn run_queued_now(&self, id: &str) {
         let mut st = self.state();
         let Some(slot) = st.sessions.get_mut(id) else { return };
@@ -179,9 +172,6 @@ impl Hub {
         }
     }
 
-    /// Hands `agent` to its own task and registers it.
-    ///
-    /// @returns the session id.
     pub(super) fn spawn(&self, mut agent: Agent) -> String {
         let id = agent.session_id().unwrap_or("unsaved").to_owned();
         let has_input = has_user_input(agent.history());
@@ -273,7 +263,6 @@ impl Hub {
     }
 }
 
-/// Resolves when one of `jobs` finishes; never without jobs.
 async fn job_finished(jobs: Option<&Jobs>) {
     match jobs {
         Some(j) => j.finished().await,

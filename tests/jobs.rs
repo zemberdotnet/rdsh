@@ -18,7 +18,6 @@ fn call(id: &str, name: &str, args: serde_json::Value) -> ToolCall {
     ToolCall { id: id.into(), name: name.into(), arguments: args.to_string() }
 }
 
-/// An agent with jobs whose foreground limit is `limit`.
 fn agent(provider: Arc<dyn Provider>, dir: &std::path::Path, limit: Duration) -> Agent {
     let jobs = Jobs::new(dir.join("jobs"));
     let mut reg = tools::builtin();
@@ -79,7 +78,6 @@ async fn a_command_outliving_the_limit_moves_to_the_background_and_reports_its_e
     assert!(result.contains("background job 1") && result.contains("early"), "{result}");
     let jobs = agent.jobs().unwrap().clone();
     assert!(jobs.any_running());
-    // Idle: the end of the job gets a turn of its own.
     tokio::time::timeout(Duration::from_secs(5), jobs.finished()).await.unwrap();
     let out = agent.run_job_turn(sink(), CancellationToken::new()).await.expect("a job turn");
     assert_eq!(out.text, "build finished");
@@ -87,7 +85,6 @@ async fn a_command_outliving_the_limit_moves_to_the_background_and_reports_its_e
     let note = notes(&reqs[2]).pop().unwrap();
     assert!(note.contains("job 1 `echo early; sleep 1; echo late` finished: exit 0"), "{note}");
     assert!(note.contains("late"), "the note quotes the output's tail: {note}");
-    // Reported once.
     assert!(agent.run_job_turn(sink(), CancellationToken::new()).await.is_none());
 }
 
@@ -119,7 +116,6 @@ async fn turns_start_with_running_jobs_and_the_tools_read_and_kill_them() {
     let jobs = agent.jobs().unwrap().clone();
     tokio::time::timeout(Duration::from_secs(5), jobs.finished()).await.unwrap();
     assert!(!jobs.any_running());
-    // A job the agent killed itself needs no note.
     assert!(!jobs.has_news());
 }
 

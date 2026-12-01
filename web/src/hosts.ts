@@ -1,5 +1,3 @@
-// Attached hosts and the queue of requests waiting for a host's `hello`.
-
 import { millis, type HostSpec, type Request, type SessionInfo } from "./proto.ts";
 import type { HostRail, LiveSub } from "./rail.ts";
 
@@ -46,7 +44,6 @@ export class HostStore {
     this.queued.push({ host, req: readOnly ? { type: "read_trace", session_id: id } : { type: "open", session_id: id } });
   }
 
-  /** Marks `host` connected on `hello`, returning whether it was a reconnect and any queued requests. */
   onHello(host: number, version: string): { host: Host; reconnected: boolean; waiting: Request[] } | null {
     const h = this.list[host];
     if (!h) return null;

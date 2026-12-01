@@ -47,7 +47,6 @@ pub fn clean_exe_path(path: &Path) -> PathBuf {
     path.to_path_buf()
 }
 
-/// Metadata snapshot of a binary taken at startup to detect rebuilds or atomic replacements.
 #[derive(Clone, Debug)]
 pub struct ExecutableStamp {
     path: PathBuf,
@@ -60,13 +59,11 @@ pub struct ExecutableStamp {
 }
 
 impl ExecutableStamp {
-    /// Captures the current executable's metadata after normalizing any `" (deleted)"` suffix.
     pub fn current_exe() -> std::io::Result<Self> {
         let exe = std::env::current_exe()?;
         Self::capture(&exe)
     }
 
-    /// Captures metadata for `path` (normalized via [`clean_exe_path`]).
     pub fn capture(path: &Path) -> std::io::Result<Self> {
         let path = clean_exe_path(path);
         let meta = fs::metadata(&path)?;
@@ -86,12 +83,10 @@ impl ExecutableStamp {
         })
     }
 
-    /// Normalized path being watched.
     pub fn path(&self) -> &Path {
         &self.path
     }
 
-    /// Returns `true` when the file at [`Self::path`] has been replaced or modified on disk.
     /// Returns `false` on transient errors (such as `ENOENT` mid-rename) or empty/non-regular files.
     pub fn has_changed(&self) -> bool {
         let Ok(meta) = fs::metadata(&self.path) else {
@@ -111,7 +106,6 @@ impl ExecutableStamp {
     }
 }
 
-/// Computes the deterministic 128-bit FNV-1a hex hash of the live web assets in `dir`.
 pub fn asset_hash_dir(dir: &Path) -> String {
     let mut h = FNV1A_128_OFFSET;
     for name in ASSET_FILES {
@@ -125,7 +119,6 @@ pub fn asset_hash_dir(dir: &Path) -> String {
     format!("{h:032x}")
 }
 
-/// Replaces the current process in-place with `exe` and `args`, preserving PID and terminal.
 pub fn exec_self(exe: &Path, args: &[String]) -> Result<std::convert::Infallible> {
     let exe = clean_exe_path(exe);
     #[cfg(unix)]
@@ -155,7 +148,6 @@ mod tests {
             clean_exe_path(Path::new("/usr/local/bin/rdsh")),
             PathBuf::from("/usr/local/bin/rdsh")
         );
-        // Only a trailing suffix is stripped.
         assert_eq!(
             clean_exe_path(Path::new("/tmp/foo (deleted)/rdsh")),
             PathBuf::from("/tmp/foo (deleted)/rdsh")
@@ -171,17 +163,14 @@ mod tests {
         let stamp = ExecutableStamp::capture(&bin).unwrap();
         assert!(!stamp.has_changed(), "unchanged binary");
 
-        // Transient ENOENT mid-rename must return false rather than triggering a broken exec.
         fs::remove_file(&bin).unwrap();
         assert!(!stamp.has_changed(), "missing file returns false");
 
-        // Atomic replacement via rename (new inode, even with identical content length).
         let staging = dir.path().join("rdsh.new");
         fs::write(&staging, b"binary-v2").unwrap();
         fs::rename(&staging, &bin).unwrap();
         assert!(stamp.has_changed(), "replaced file detected");
 
-        // Re-capture and test in-place content modification (different length).
         let stamp2 = ExecutableStamp::capture(&bin).unwrap();
         assert!(!stamp2.has_changed());
         fs::write(&bin, b"binary-v3-longer").unwrap();

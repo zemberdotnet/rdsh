@@ -14,7 +14,6 @@ use crate::{
     llm::Message,
 };
 
-/// Below this probability for the picked level, no note is added.
 pub const MIN_CONFIDENCE: f64 = 0.5;
 
 const QUESTION: &str = "How long should the assistant's reply to the latest user message be? Judge from what \
@@ -50,16 +49,12 @@ const PRIOR_PROMPT_CHARS: usize = 400;
 const REPLY_CHARS: usize = 500;
 const PROMPT_CHARS: usize = 4000;
 
-/// What the router decided for one turn.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Routing {
-    /// A note was added for `level`.
     Picked { level: String, confidence: f64 },
-    /// The model answered below `MIN_CONFIDENCE`; no note.
     Unsure { level: String, confidence: f64 },
-    /// No answer; no note.
     Unavailable { reason: String },
 }
 
@@ -73,11 +68,6 @@ impl LengthRouter {
         Self { decider, warned: AtomicBool::new(false) }
     }
 
-    /// Decides the reply length for `prompt`, given the conversation before it.
-    ///
-    /// @param history messages before the new user message.
-    /// @param prompt the new user message.
-    /// @returns the decision and, when a level was picked, the note to send after the prompt.
     pub async fn route(&self, history: &[Message], prompt: &str) -> (Routing, Option<String>) {
         let state = state(history, prompt);
         let options: Vec<(&str, &str)> = LEVELS.iter().map(|(l, d, _)| (*l, *d)).collect();
@@ -102,8 +92,6 @@ fn directive(level: &str, note: &str) -> String {
     format!("<response_length level=\"{level}\">{note} This applies to your final reply to the message above.</response_length>")
 }
 
-/// The text the decision model judges: the last few user prompts, the start of the last
-/// assistant reply, and the new prompt.
 fn state(history: &[Message], prompt: &str) -> String {
     let mut prior: Vec<&str> = history
         .iter()

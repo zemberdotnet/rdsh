@@ -32,7 +32,6 @@ pub struct ToolOutput {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(optional))]
     pub edit_line: Option<usize>,
-    /// Subagent session id spawned by a `task` call, when applicable.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(optional))]
     pub subagent_session: Option<String>,
@@ -62,19 +61,15 @@ impl ToolOutput {
     }
 }
 
-/// Per-call execution context.
 #[derive(Clone)]
 pub struct ToolCtx {
     pub cwd: PathBuf,
-    /// Cancelled when the user interrupts the turn.
     pub cancel: CancellationToken,
     /// Event sink of the agent running this tool (subagents forward through it).
     pub sink: EventSink,
     pub call_id: String,
     pub bash_timeout: Duration,
-    /// Thinking effort of the calling agent's turn.
     pub effort: crate::llm::Effort,
-    /// Model override of the calling agent's turn.
     pub model: Option<String>,
 }
 
@@ -149,7 +144,6 @@ pub fn builtin() -> Registry {
     builtin_with_workspace(Arc::new(crate::workspace::LocalWorkspace))
 }
 
-/// File, shell and search tools backed by an explicit `Workspace` (local host or `agentvm` microVM).
 pub fn builtin_with_workspace(workspace: Arc<dyn crate::workspace::Workspace>) -> Registry {
     let mut r = Registry::default();
     r.add(Arc::new(fs::ReadFile::new(workspace.clone())));
@@ -234,7 +228,6 @@ fn clip_summary(s: &str) -> String {
     out
 }
 
-/// Tool-JSON schema helper: an object with the given properties and required keys.
 pub(crate) fn schema(props: Value, required: &[&str]) -> Value {
     serde_json::json!({"type": "object", "properties": props, "required": required})
 }

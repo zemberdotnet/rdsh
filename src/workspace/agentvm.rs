@@ -28,7 +28,6 @@ use super::{
 const ERR_WORKER_PREEMPTING: i32 = -32001;
 const ERR_VM_UNAVAILABLE: i32 = -32003;
 
-/// Configuration for running an `rdsh` session inside an `agentvm` microVM branch.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct AgentVmConfig {
@@ -297,7 +296,6 @@ struct ConnSlot {
     hydrated_on: Option<String>,
 }
 
-/// Durable, spot-interruption-aware workspace backed by `agentvm serve --stdio`.
 pub struct AgentVmWorkspace {
     cfg: AgentVmConfig,
     slot: Mutex<ConnSlot>,

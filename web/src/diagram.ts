@@ -10,7 +10,6 @@
 // - Its messages are only suggestions: the page acts on a short list (focus, pick into the
 //   prompt, Escape and window keys) and never on keys that could type or send.
 
-/** A fresh URL for one frame: its own `<label>.localhost` name, so its own site and process. */
 export function frameUrl(loc: { protocol: string; port: string }): string {
   const label = `d${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
   return `${loc.protocol}//${label}.localhost:${loc.port}/frame`;
@@ -18,7 +17,6 @@ export function frameUrl(loc: { protocol: string; port: string }): string {
 
 const PING_EVERY_MS = 2000;
 const HUNG_AFTER_MS = 6000;
-/** Maximum off-screen frames retained in the DOM before LRU eviction. */
 export const MAX_HIDDEN_FRAMES = 6;
 
 interface Slot {
@@ -27,25 +25,20 @@ interface Slot {
   title: string;
   ready: boolean;
   loads: number;
-  /** When the unanswered ping went out. */
   pingAt: number | null;
 }
 
 export class Frames {
   private slots = new Map<string, Slot>();
-  /** Frames removed, with why; their rows show the reason instead. */
   dead = new Map<string, string>();
   /** Bumped whenever `dead` changes, for lightweight render fingerprinting. */
   deadVersion = 0;
-  /** Script errors reported by frames, not yet passed on. */
   errors = new Map<string, { title: string; message: string }>();
   private layer: HTMLElement;
   private url: () => string;
   private maxHidden: number;
   private seq = 0;
-  /** Called when a frame changes state the page shows (died, errored). */
   onChange: () => void = () => {};
-  /** Called when a diagram's script fails. */
   onError: (title: string) => void = () => {};
 
   constructor(layer: HTMLElement, url: () => string, maxHidden = MAX_HIDDEN_FRAMES) {
@@ -54,17 +47,14 @@ export class Frames {
     this.maxHidden = maxHidden;
   }
 
-  /** Number of currently allocated iframe slots (visible + hidden). */
   get size(): number {
     return this.slots.size;
   }
 
-  /** True when a frame slot for `key` is currently mounted (visible or hidden). */
   has(key: string): boolean {
     return this.slots.has(key);
   }
 
-  /** The frame for `key`, created on first use; `null` once it has been removed. */
   get(key: string, script: string, title: string): HTMLIFrameElement | null {
     if (this.dead.has(key)) return null;
     let s = this.slots.get(key);
@@ -96,7 +86,6 @@ export class Frames {
     return slot.el;
   }
 
-  /** Hides frames not drawn this time and evicts oldest hidden frames past `maxHidden`. */
   hideExcept(live: Set<string>) {
     let hidden = 0;
     for (const [k, s] of this.slots) {
@@ -125,7 +114,6 @@ export class Frames {
     this.slots.get(key)?.el.contentWindow?.postMessage(msg, "*");
   }
 
-  /** A message from frame `key`; returns what the page should act on, if anything. */
   receive(key: string, d: Record<string, unknown>): { type: "focus" } | { type: "pick"; label: string } | { type: "key"; key: string; ctrl: boolean; shift: boolean; alt: boolean } | null {
     const s = this.slots.get(key);
     if (!s) return null;
@@ -155,7 +143,6 @@ export class Frames {
     return null;
   }
 
-  /** Pings visible frames; removes those that stopped answering. Call every second or so. */
   watch(now = Date.now()) {
     for (const [k, s] of this.slots) {
       if (!s.ready || s.el.style.display === "none") {

@@ -113,16 +113,13 @@ async fn serve_with_stamp(
             }
         }
     }
-    // 1. Broadcast Notice::Restarting once and mark restart flag.
     hub.request_restart();
-    // 2. Stop accepting new connections immediately so a fresh hub can bind right away.
+    // Stop accepting new connections immediately so a fresh hub can bind right away.
     drop(listener);
     let _ = std::fs::remove_file(socket);
-    // 3. Wait only until active/pending turns drain (woken immediately on turn end).
     while hub.has_active_turns() {
         hub.wait_state_change().await;
     }
-    // 4. Terminate running background jobs across all sessions before exiting.
     hub.kill_all_jobs();
     // Give connected socket writers a brief window to flush `Notice::Restarting` before exit.
     if hub.clients() > 0 {
@@ -227,7 +224,6 @@ where
     (req_tx, nrx)
 }
 
-/// Connects to a hub's socket.
 pub async fn connect_socket(socket: &Path) -> Result<(UnboundedSender<Request>, Receiver<Notice>)> {
     let stream = UnixStream::connect(socket).await.with_context(|| format!("connecting to {}", socket.display()))?;
     let (r, w) = stream.into_split();
@@ -400,7 +396,6 @@ pub async fn bridge(socket: &Path, exe: &Path) -> Result<()> {
     let down = async {
         let _ = tokio::io::copy(&mut r, &mut stdout).await;
     };
-    // Either side closing ends the relay.
     tokio::select! {
         _ = up => {}
         _ = down => {}
@@ -516,7 +511,6 @@ mod tests {
         wait_socket(&socket).await;
 
         let (tx, mut rx) = connect_socket(&socket).await.unwrap();
-        // Verify Hello carries build_id.
         match tokio::time::timeout(Duration::from_secs(5), rx.recv()).await.unwrap().unwrap() {
             Notice::Hello { version, build_id } => {
                 assert_eq!(version, env!("CARGO_PKG_VERSION"));
@@ -537,11 +531,9 @@ mod tests {
         .unwrap();
         assert!(matches!(next_notice(&mut rx).await, Notice::Event { event: AgentEvent::TurnStarted { .. }, .. }));
 
-        // Request restart while the turn is active: socket must stop accepting new clients immediately.
         tx.send(Request::Restart).unwrap();
         assert!(matches!(next_notice(&mut rx).await, Notice::Restarting));
 
-        // Socket should be unlinked immediately while the active turn is still draining.
         for _ in 0..50 {
             if !socket.exists() {
                 break;
@@ -552,7 +544,6 @@ mod tests {
         assert!(UnixStream::connect(&socket).await.is_err(), "new clients refused while draining");
         assert!(!server.is_finished(), "hub waits for the active turn to drain");
 
-        // Unblock the active turn: serve() must exit immediately (<500ms, NOT 5s!).
         let start = tokio::time::Instant::now();
         provider.permits.add_permits(1);
         tokio::time::timeout(Duration::from_millis(500), server)
@@ -600,7 +591,6 @@ mod tests {
                 break;
             }
         }
-        // Wait until slot records running = false.
         for _ in 0..50 {
             if !hub.has_active_turns() {
                 break;
@@ -611,7 +601,6 @@ mod tests {
         assert!(hub.has_background_jobs(), "background job is running");
         assert!(hub.busy(), "busy() still counts background jobs for idle timeout");
 
-        // Request restart: must NOT wait for sleep 30; kills jobs and exits in <500ms.
         let start = tokio::time::Instant::now();
         tx.send(Request::Restart).unwrap();
         assert!(matches!(next_notice(&mut rx).await, Notice::Restarting));
@@ -622,7 +611,6 @@ mod tests {
             .unwrap();
         assert!(start.elapsed() < Duration::from_millis(500));
 
-        // Background job should now be terminated.
         for _ in 0..100 {
             if !hub.has_background_jobs() {
                 break;
@@ -652,7 +640,6 @@ mod tests {
         let (_tx, mut rx) = connect_socket(&socket).await.unwrap();
         let _ = tokio::time::timeout(Duration::from_secs(5), rx.recv()).await.unwrap().unwrap();
 
-        // Replace binary atomically; hub must detect and broadcast Restarting + exit cleanly.
         let staged = dir.path().join("rdsh-fake.new");
         std::fs::write(&staged, b"bin-v2").unwrap();
         std::fs::rename(&staged, &fake_exe).unwrap();
@@ -699,7 +686,6 @@ mod tests {
             }
         });
 
-        // Launch 6 concurrent ensure_server calls simultaneously.
         let mut tasks = Vec::new();
         for _ in 0..6 {
             let (s, e) = (socket.clone(), script.clone());
