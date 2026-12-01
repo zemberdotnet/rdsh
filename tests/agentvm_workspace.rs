@@ -284,3 +284,86 @@ async fn spot_preemption_fails_over_and_hydrates_flushed_snapshot() {
         "Worker 3 should have hydrated and booted branch:\n{calls}"
     );
 }
+
+#[tokio::test]
+async fn worker_provider_cmd_and_transport_command_support_initial_discovery_and_failover() {
+    let dir = tempfile::tempdir().unwrap();
+    let (script, _log) = write_mock_worker(dir.path());
+    let provider_log = dir.path().join("provider.log");
+    let transport_log = dir.path().join("transport.log");
+
+    let provider_script = dir.path().join("provider.sh");
+    std::fs::write(
+        &provider_script,
+        format!(
+            r#"#!/bin/sh
+set -eu
+echo "event=$RDSH_VM_EVENT branch=$RDSH_VM_BRANCH image=$RDSH_VM_IMAGE prev=${{RDSH_VM_PREV_WORKER:-none}}" >> "{plog}"
+if [ "$RDSH_VM_EVENT" = "initial" ]; then
+  echo "spot-ws-1"
+else
+  echo "spot-ws-2"
+fi
+"#,
+            plog = provider_log.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&provider_script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let transport_script = dir.path().join("transport.sh");
+    std::fs::write(
+        &transport_script,
+        format!(
+            r#"#!/bin/sh
+set -eu
+TARGET="$1"
+shift
+echo "target=$TARGET" >> "{tlog}"
+exec "$@"
+"#,
+            tlog = transport_log.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&transport_script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let cfg = AgentVmConfig {
+        branch: "feat-1".into(),
+        workers: Vec::new(),
+        worker_provider_cmd: Some(provider_script.to_string_lossy().into_owned()),
+        transport_command: Some(vec![
+            transport_script.to_string_lossy().into_owned(),
+            "{worker}".into(),
+        ]),
+        serve_command: vec![
+            "env".into(),
+            "SIMULATE_PREEMPT_READ=1".into(),
+            script.to_string_lossy().into_owned(),
+        ],
+        image: "rust".into(),
+        preempt_grace_secs: 2,
+        ..AgentVmConfig::default()
+    };
+    let ws = AgentVmWorkspace::new(cfg, None);
+
+    let read_out = ws
+        .read_file(Path::new("/workspace/work"), "demo.rs", None, None)
+        .await
+        .expect("initial discovery + failover via worker_provider_cmd should succeed");
+    assert!(read_out.contains("from-worker-W2"), "got: {read_out}");
+
+    let plog = std::fs::read_to_string(&provider_log).unwrap();
+    assert!(
+        plog.contains("event=initial branch=feat-1 image=rust prev=none"),
+        "expected initial provider call, got:\n{plog}"
+    );
+    assert!(
+        plog.contains("event=failover branch=feat-1 image=rust prev=spot-ws-1"),
+        "expected failover provider call with prev worker, got:\n{plog}"
+    );
+
+    let tlog = std::fs::read_to_string(&transport_log).unwrap();
+    assert!(tlog.contains("target=spot-ws-1"), "got:\n{tlog}");
+    assert!(tlog.contains("target=spot-ws-2"), "got:\n{tlog}");
+}

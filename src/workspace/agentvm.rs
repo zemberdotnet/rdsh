@@ -47,6 +47,11 @@ pub struct AgentVmConfig {
     pub auth: Option<String>,
     /// SSH binary used for remote workers (inherits `Config::ssh_program`).
     pub ssh_program: String,
+    /// Optional custom transport argv template for non-`"local"` workers (e.g.
+    /// `["coder", "ssh", "{worker}", "--"]`). Every `"{worker}"` placeholder is
+    /// replaced with the resolved worker target, followed by `serve_command`.
+    /// When `None`, defaults to `[ssh_program, "-T", "{worker}"]`.
+    pub transport_command: Option<Vec<String>>,
     /// Command executed on remote (or local) workers to start JSON-RPC stdio server.
     pub serve_command: Vec<String>,
     /// Push a Tier 1 (`source`) snapshot automatically at the end of every mutating turn.
@@ -67,6 +72,7 @@ impl Default for AgentVmConfig {
             vcpus: None,
             auth: None,
             ssh_program: "ssh".into(),
+            transport_command: None,
             serve_command: vec!["agentvm".into(), "serve".into(), "--stdio".into()],
             checkpoint_on_turn_end: true,
             preempt_grace_secs: 15,
@@ -124,6 +130,15 @@ impl RpcConn {
                 .context("agentvm serve_command cannot be empty")?;
             let mut c = Command::new(prog);
             c.args(rest);
+            c
+        } else if let Some(tpl) = &cfg.transport_command {
+            let expanded: Vec<String> =
+                tpl.iter().map(|arg| arg.replace("{worker}", worker)).collect();
+            let (prog, rest) = expanded
+                .split_first()
+                .context("agentvm transport_command cannot be empty")?;
+            let mut c = Command::new(prog);
+            c.args(rest).args(&cfg.serve_command);
             c
         } else {
             let mut c = Command::new(&cfg.ssh_program);
@@ -297,11 +312,7 @@ impl AgentVmWorkspace {
             Some(cp) => (None, Some(cp.snapshot_id)),
             None => (None, None),
         };
-        let first_worker = cfg
-            .workers
-            .first()
-            .cloned()
-            .unwrap_or_else(|| "local".into());
+        let first_worker = cfg.workers.first().cloned().unwrap_or_default();
         Self {
             cfg,
             slot: Mutex::new(ConnSlot { conn: None, worker_index: 0, hydrated_on: None }),
@@ -437,9 +448,21 @@ impl AgentVmWorkspace {
     }
 
     async fn resolve_worker(&self, idx: usize, failover: bool) -> Result<String> {
-        if failover && let Some(cmd_str) = &self.cfg.worker_provider_cmd {
-            let out = Command::new("sh")
-                .args(["-c", cmd_str])
+        let should_query_provider = failover || self.cfg.workers.is_empty();
+        if should_query_provider && let Some(cmd_str) = &self.cfg.worker_provider_cmd {
+            let prev_worker = {
+                let n = self.notices.lock().unwrap_or_else(|e| e.into_inner());
+                n.current_worker.clone()
+            };
+            let mut cmd = Command::new("sh");
+            cmd.args(["-c", cmd_str])
+                .env("RDSH_VM_EVENT", if failover { "failover" } else { "initial" })
+                .env("RDSH_VM_BRANCH", &self.cfg.branch)
+                .env("RDSH_VM_IMAGE", &self.cfg.image);
+            if failover && !prev_worker.is_empty() {
+                cmd.env("RDSH_VM_PREV_WORKER", &prev_worker);
+            }
+            let out = cmd
                 .output()
                 .await
                 .with_context(|| format!("running worker_provider_cmd `{cmd_str}`"))?;
@@ -448,6 +471,14 @@ impl AgentVmWorkspace {
                 if !target.is_empty() {
                     return Ok(target);
                 }
+            }
+            if self.cfg.workers.is_empty() {
+                let stderr = String::from_utf8_lossy(&out.stderr).trim().to_owned();
+                bail!(
+                    "worker_provider_cmd `{cmd_str}` failed (status {}): {}",
+                    out.status,
+                    if stderr.is_empty() { "empty stdout" } else { &stderr }
+                );
             }
         }
         if let Some(w) = self.cfg.workers.get(idx) {
