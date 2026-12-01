@@ -304,7 +304,7 @@ fn workspace_config_tagged_serde_and_factory_build() {
     }"#;
     let parsed: WorkspaceConfig = serde_json::from_str(agentvm_json).unwrap();
     assert!(parsed.is_remote());
-    assert_eq!(parsed.default_cwd(), Some(Path::new("/workspace/work")));
+    assert_eq!(parsed.default_cwd(), Some(Path::new("/home/dev/work")));
     match &parsed {
         WorkspaceConfig::Agentvm(AgentVmConfig { branch, transport_command, .. }) => {
             assert_eq!(branch, "feat-1");

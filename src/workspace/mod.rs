@@ -40,7 +40,7 @@ impl WorkspaceConfig {
     pub fn default_cwd(&self) -> Option<&Path> {
         match self {
             Self::Local => None,
-            Self::Agentvm(_) => Some(Path::new("/workspace/work")),
+            Self::Agentvm(_) => Some(Path::new("/home/dev/work")),
         }
     }
 }
