@@ -208,12 +208,35 @@ fn run_ui(args: UiArgs) -> Result<i32> {
         }
         None => None,
     };
-    let socket = args.socket.clone().unwrap_or_else(net::default_socket);
+    let socket = args.socket.clone().unwrap_or_else(|| {
+        let base = net::default_socket();
+        match &args.vm.vm_branch {
+            Some(branch) => {
+                let safe: String = branch
+                    .chars()
+                    .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+                    .collect();
+                base.with_file_name(format!("hub-vm-{safe}.sock"))
+            }
+            None => base,
+        }
+    });
+    let mut serve_args = args.vm.to_cli_args();
+    if let Some(m) = &args.model {
+        serve_args.push("--model".into());
+        serve_args.push(m.clone());
+    }
     let exe = std::env::current_exe().context("locating the rdsh binary")?;
     let mut hosts = vec![HostSpec { name: "local".into(), local: true, dir: None, ssh: None }];
     hosts.extend(remote_hosts(&cfg, &args.hosts)?.iter().map(HostSpec::remote));
+    let ui_cwd = cfg
+        .workspace
+        .as_ref()
+        .and_then(rdsh::workspace::WorkspaceConfig::default_cwd)
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|| cwd.display().to_string());
     let settings = Settings {
-        cwd: cwd.display().to_string(),
+        cwd: ui_cwd,
         effort: cfg.effort,
         models: cfg.models.clone(),
         hosts,
@@ -228,12 +251,12 @@ fn run_ui(args: UiArgs) -> Result<i32> {
             providers::build(&cfg)?;
         }
         let connector: Connector = Arc::new(move |spec: HostSpec| {
-            let (socket, exe) = (socket.clone(), exe.clone());
+            let (socket, exe, serve_args) = (socket.clone(), exe.clone(), serve_args.clone());
             let (ssh_program, remote_command) = (ssh_program.clone(), remote_command.clone());
             Box::pin(async move {
                 match spec.ssh {
                     None => {
-                        net::ensure_server(&socket, &exe).await?;
+                        net::ensure_server_with_args(&socket, &exe, &serve_args).await?;
                         net::connect_socket(&socket).await
                     }
                     Some(dest) => {

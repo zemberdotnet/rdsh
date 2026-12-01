@@ -1,9 +1,10 @@
 //! Structured command-line interface built with `clap` (derive).
 //!
-//! Bare `rdsh [OPTIONS]` opens the browser UI directly. Subcommands group authentication,
-//! session inspection, hub control, and configuration. Legacy top-level commands (`web`,
-//! `serve`, `connect`, `login`, `logout`, `sessions`, `trace`) remain as hidden aliases so
-//! existing scripts and remote SSH configs keep working.
+//! Bare `rdsh` prints the help menu. Subcommands group the browser UI (`ui`), headless turns
+//! (`run`), authentication (`auth`), session inspection (`session`), hub control (`hub`), and
+//! configuration (`config`). Legacy top-level commands (`web`, `serve`, `connect`, `login`,
+//! `logout`, `sessions`, `trace`) remain as hidden aliases so existing scripts and remote SSH
+//! configs keep working.
 
 use std::path::PathBuf;
 
@@ -27,28 +28,24 @@ Config file: ~/.config/rdsh/config.json (see `rdsh config path`).";
     version,
     about = "Coding agent for DeepSeek and OpenAI models, in the browser",
     after_help = ENV_HELP,
-    args_conflicts_with_subcommands = true,
+    arg_required_else_help = true,
 )]
 pub struct Cli {
-    #[command(flatten)]
-    pub ui: UiArgs,
-
     #[command(subcommand)]
-    pub command: Option<Command>,
+    pub command: Command,
 }
 
 impl Cli {
-    /// Normalizes bare `rdsh` and hidden backwards-compatible aliases into canonical commands.
+    /// Normalizes hidden backwards-compatible aliases into canonical commands.
     pub fn into_command(self) -> Command {
         match self.command {
-            None => Command::Ui(self.ui),
-            Some(Command::Serve(args)) => Command::Hub(HubCmd::Serve(args)),
-            Some(Command::Connect(args)) => Command::Hub(HubCmd::Connect(args)),
-            Some(Command::Login(args)) => Command::Auth(AuthCmd::Login(args)),
-            Some(Command::Logout(args)) => Command::Auth(AuthCmd::Logout(args)),
-            Some(Command::Sessions(args)) => Command::Session(SessionCmd::List(args)),
-            Some(Command::Trace(args)) => Command::Session(SessionCmd::Trace(args)),
-            Some(other) => other,
+            Command::Serve(args) => Command::Hub(HubCmd::Serve(args)),
+            Command::Connect(args) => Command::Hub(HubCmd::Connect(args)),
+            Command::Login(args) => Command::Auth(AuthCmd::Login(args)),
+            Command::Logout(args) => Command::Auth(AuthCmd::Logout(args)),
+            Command::Sessions(args) => Command::Session(SessionCmd::List(args)),
+            Command::Trace(args) => Command::Session(SessionCmd::Trace(args)),
+            other => other,
         }
     }
 }
@@ -56,7 +53,7 @@ impl Cli {
 /// Top-level subcommands.
 #[derive(Subcommand, Debug, Clone, PartialEq, Eq)]
 pub enum Command {
-    /// Open the browser UI (default when no subcommand is given).
+    /// Open the browser UI.
     #[command(alias = "web")]
     Ui(UiArgs),
 
@@ -126,6 +123,34 @@ pub struct VmArgs {
     /// Shell command executed to provision/locate a replacement spot worker on failover.
     #[arg(long = "vm-provider-cmd", value_name = "CMD")]
     pub vm_provider_cmd: Option<String>,
+}
+
+impl VmArgs {
+    /// Serializes populated VM flags back into CLI arguments for forwarding to `rdsh serve`.
+    pub fn to_cli_args(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        if let Some(branch) = &self.vm_branch {
+            out.push("--vm".into());
+            out.push(branch.clone());
+        }
+        for w in &self.vm_workers {
+            out.push("--vm-worker".into());
+            out.push(w.clone());
+        }
+        if let Some(seed) = &self.vm_seed {
+            out.push("--vm-seed".into());
+            out.push(seed.clone());
+        }
+        if let Some(image) = &self.vm_image {
+            out.push("--vm-image".into());
+            out.push(image.clone());
+        }
+        if let Some(cmd) = &self.vm_provider_cmd {
+            out.push("--vm-provider-cmd".into());
+            out.push(cmd.clone());
+        }
+        out
+    }
 }
 
 /// Options for launching the browser UI.
@@ -362,12 +387,13 @@ mod tests {
     }
 
     #[test]
-    fn bare_rdsh_and_ui_flags() {
-        let cli = parse(&["rdsh"]).unwrap();
-        assert_eq!(cli.into_command(), Command::Ui(UiArgs::default()));
+    fn bare_rdsh_prints_help_and_ui_flags_parse() {
+        let err = parse(&["rdsh"]).unwrap_err();
+        assert_eq!(err.kind(), clap::error::ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand);
 
         let cli = parse(&[
             "rdsh",
+            "ui",
             "-C",
             "/tmp/proj",
             "-r",
@@ -585,7 +611,7 @@ mod tests {
         // SAFETY: serialized by ENV_LOCK across all CLI parser tests.
         unsafe { std::env::set_var("RDSH_MODEL", "gpt-6.2-sol") };
         let res = Cli::try_parse_from(["rdsh", "auth", "status"]);
-        let ui_res = Cli::try_parse_from(["rdsh"]);
+        let ui_res = Cli::try_parse_from(["rdsh", "ui"]);
         let serve_res = Cli::try_parse_from(["rdsh", "hub", "serve"]);
         match saved {
             Some(v) => unsafe { std::env::set_var("RDSH_MODEL", v) },
@@ -616,6 +642,7 @@ mod tests {
         };
         let ui = parse(&[
             "rdsh",
+            "ui",
             "--vm",
             "feat-1",
             "--vm-worker",

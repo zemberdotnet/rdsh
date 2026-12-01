@@ -329,6 +329,12 @@ impl FileLock {
 ///
 /// @param exe the rdsh binary to start.
 pub async fn ensure_server(socket: &Path, exe: &Path) -> Result<()> {
+    ensure_server_with_args(socket, exe, &[]).await
+}
+
+/// Like [`ensure_server`], forwarding additional CLI arguments (e.g. `--vm`, `--vm-worker`)
+/// to `rdsh serve`.
+pub async fn ensure_server_with_args(socket: &Path, exe: &Path, extra_args: &[String]) -> Result<()> {
     if UnixStream::connect(socket).await.is_ok() {
         return Ok(());
     }
@@ -352,7 +358,13 @@ pub async fn ensure_server(socket: &Path, exe: &Path) -> Result<()> {
     let log = socket.with_file_name("hub.log");
     let log_file = std::fs::File::options().create(true).append(true).open(&log)?;
     let mut cmd = std::process::Command::new(&exe);
-    cmd.arg("serve").arg("--socket").arg(socket).stdin(Stdio::null()).stdout(Stdio::null()).stderr(log_file);
+    cmd.arg("serve")
+        .arg("--socket")
+        .arg(socket)
+        .args(extra_args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(log_file);
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
