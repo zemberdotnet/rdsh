@@ -144,15 +144,20 @@ impl Registry {
     }
 }
 
-/// File, shell and search tools (everything except `task` and background jobs).
+/// File, shell and search tools (everything except `task` and background jobs) on the local host.
 pub fn builtin() -> Registry {
+    builtin_with_workspace(Arc::new(crate::workspace::LocalWorkspace))
+}
+
+/// File, shell and search tools backed by an explicit `Workspace` (local host or `agentvm` microVM).
+pub fn builtin_with_workspace(workspace: Arc<dyn crate::workspace::Workspace>) -> Registry {
     let mut r = Registry::default();
-    r.add(Arc::new(fs::ReadFile));
-    r.add(Arc::new(fs::WriteFile));
-    r.add(Arc::new(fs::EditFile));
-    r.add(Arc::new(bash::Bash::new()));
-    r.add(Arc::new(search::Glob));
-    r.add(Arc::new(search::Grep));
+    r.add(Arc::new(fs::ReadFile::new(workspace.clone())));
+    r.add(Arc::new(fs::WriteFile::new(workspace.clone())));
+    r.add(Arc::new(fs::EditFile::new(workspace.clone())));
+    r.add(Arc::new(bash::Bash::with_workspace(workspace.clone(), false)));
+    r.add(Arc::new(search::Glob::new(workspace.clone())));
+    r.add(Arc::new(search::Grep::new(workspace)));
     r
 }
 

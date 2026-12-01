@@ -20,7 +20,7 @@ use crate::{
 };
 
 /// Trace format version written in `session_start`.
-pub const TRACE_FORMAT: u32 = 2;
+pub const TRACE_FORMAT: u32 = 3;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -45,6 +45,13 @@ pub enum TraceEvent {
     Turn {
         model: String,
         effort: Effort,
+    },
+    /// A durable workspace snapshot landed in object storage (format 3).
+    WorkspaceCheckpoint {
+        branch: String,
+        snapshot_id: String,
+        tier: String,
+        worker: String,
     },
     Usage {
         usage: Usage,
@@ -113,6 +120,8 @@ pub struct Loaded {
     pub model: String,
     /// Model of the latest turn, when the trace records turns (format 2).
     pub turn_model: Option<String>,
+    /// Latest durable remote workspace snapshot checkpoint (format 3).
+    pub last_checkpoint: Option<crate::workspace::WorkspaceCheckpoint>,
     pub cwd: String,
     pub parent: Option<String>,
     pub messages: Vec<Message>,
@@ -155,7 +164,18 @@ pub fn load(path: &Path) -> Result<Loaded> {
         TraceEvent::Turn { model, .. } => Some(model.clone()),
         _ => None,
     });
-    Ok(Loaded { session_id, model, turn_model, cwd, parent, messages, records })
+    let last_checkpoint = records.iter().rev().find_map(|r| match &r.event {
+        TraceEvent::WorkspaceCheckpoint { branch, snapshot_id, tier, worker } => {
+            Some(crate::workspace::WorkspaceCheckpoint {
+                branch: branch.clone(),
+                snapshot_id: snapshot_id.clone(),
+                tier: tier.clone(),
+                worker: worker.clone(),
+            })
+        }
+        _ => None,
+    });
+    Ok(Loaded { session_id, model, turn_model, last_checkpoint, cwd, parent, messages, records })
 }
 
 /// Summary row for `rdsh sessions`.

@@ -54,6 +54,8 @@ pub struct Config {
     pub session_titles: bool,
     /// Remote machines whose hubs the browser UI also attaches to (over SSH).
     pub hosts: Vec<HostConfig>,
+    /// Optional `agentvm` microVM workspace backend (local or remote spot worker).
+    pub agentvm: Option<crate::workspace::agentvm::AgentVmConfig>,
     /// SSH client used for remote hosts.
     pub ssh_program: String,
     /// Command run on a remote host to reach its hub.
@@ -141,6 +143,7 @@ impl Default for Config {
             length_routing: true,
             session_titles: true,
             hosts: Vec::new(),
+            agentvm: None,
             ssh_program: "ssh".into(),
             remote_command: vec!["rdsh".into(), "connect".into()],
             serve_idle_secs: 1800,
@@ -312,6 +315,7 @@ impl Config {
             "length_routing": self.length_routing,
             "session_titles": self.session_titles,
             "hosts": self.hosts,
+            "agentvm": self.agentvm,
             "ssh_program": self.ssh_program,
             "remote_command": self.remote_command,
             "serve_idle_secs": self.serve_idle_secs,

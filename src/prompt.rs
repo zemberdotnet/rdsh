@@ -54,11 +54,16 @@ pub fn subagent(model: &str, tools: &Registry) -> String {
 
 /// The runtime-context message for `cwd`, recomputed at the start of every turn.
 pub fn runtime_context(cwd: &Path) -> String {
+    runtime_context_for(cwd, std::env::consts::OS)
+}
+
+/// The runtime-context message for `cwd` on a given target `platform` (e.g. `linux` for microVMs).
+pub fn runtime_context_for(cwd: &Path, platform: &str) -> String {
     format!(
         "Current runtime context. This snapshot supersedes earlier runtime-context snapshots.\n\n\
          Working directory: {cwd}\nPlatform: {os}\nDate: {date}",
         cwd = cwd.display(),
-        os = std::env::consts::OS,
+        os = platform,
         date = today(),
     )
 }

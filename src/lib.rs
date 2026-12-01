@@ -24,3 +24,4 @@ pub mod tools;
 pub mod trace;
 pub mod util;
 pub mod webview;
+pub mod workspace;

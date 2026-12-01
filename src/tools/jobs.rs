@@ -384,14 +384,23 @@ fn id_schema() -> Value {
     schema(json!({"id": {"type": "integer", "description": "Job number"}}), &["id"])
 }
 
+enum JobBackend {
+    Local(Arc<Jobs>),
+    Remote(Arc<dyn crate::workspace::Workspace>),
+}
+
 /// `job_output`: a background job's status and the output it wrote since the last check.
 pub struct JobOutput {
-    jobs: Arc<Jobs>,
+    backend: JobBackend,
 }
 
 impl JobOutput {
     pub fn new(jobs: Arc<Jobs>) -> Self {
-        Self { jobs }
+        Self { backend: JobBackend::Local(jobs) }
+    }
+
+    pub fn with_workspace(workspace: Arc<dyn crate::workspace::Workspace>) -> Self {
+        Self { backend: JobBackend::Remote(workspace) }
     }
 }
 
@@ -418,19 +427,27 @@ impl Tool for JobOutput {
                 Ok(id) => id,
                 Err(e) => return ToolOutput::err(e),
             };
-            ToolOutput::from_result(self.jobs.output(id).await)
+            let res = match &self.backend {
+                JobBackend::Local(jobs) => jobs.output(id).await,
+                JobBackend::Remote(ws) => ws.remote_job_output(id).await,
+            };
+            ToolOutput::from_result(res)
         })
     }
 }
 
 /// `job_kill`: stops a background job and everything it started.
 pub struct JobKill {
-    jobs: Arc<Jobs>,
+    backend: JobBackend,
 }
 
 impl JobKill {
     pub fn new(jobs: Arc<Jobs>) -> Self {
-        Self { jobs }
+        Self { backend: JobBackend::Local(jobs) }
+    }
+
+    pub fn with_workspace(workspace: Arc<dyn crate::workspace::Workspace>) -> Self {
+        Self { backend: JobBackend::Remote(workspace) }
     }
 }
 
@@ -453,7 +470,11 @@ impl Tool for JobKill {
                 Ok(id) => id,
                 Err(e) => return ToolOutput::err(e),
             };
-            ToolOutput::from_result(self.jobs.kill(id))
+            let res = match &self.backend {
+                JobBackend::Local(jobs) => jobs.kill(id),
+                JobBackend::Remote(ws) => ws.remote_job_kill(id).await,
+            };
+            ToolOutput::from_result(res)
         })
     }
 }

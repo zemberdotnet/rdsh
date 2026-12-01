@@ -1,14 +1,30 @@
-//! `read_file`, `write_file` and `edit_file`.
+//! `read_file`, `write_file` and `edit_file`, delegated through an injected `Workspace`.
+
+use std::sync::Arc;
 
 use serde_json::{Value, json};
 
-use super::{Tool, ToolCtx, ToolOutput, opt_bool, opt_u64, resolve_path, schema, str_arg};
-use crate::llm::{BoxFuture, ToolSpec};
+use super::{Tool, ToolCtx, ToolOutput, opt_bool, opt_u64, schema, str_arg};
+use crate::{
+    llm::{BoxFuture, ToolSpec},
+    workspace::{LocalWorkspace, Workspace},
+};
 
-const DEFAULT_READ_LIMIT: u64 = 2000;
-const MAX_LINE_CHARS: usize = 2000;
+pub struct ReadFile {
+    workspace: Arc<dyn Workspace>,
+}
 
-pub struct ReadFile;
+impl ReadFile {
+    pub fn new(workspace: Arc<dyn Workspace>) -> Self {
+        Self { workspace }
+    }
+}
+
+impl Default for ReadFile {
+    fn default() -> Self {
+        Self::new(Arc::new(LocalWorkspace))
+    }
+}
 
 impl Tool for ReadFile {
     fn guidance(&self) -> Option<&'static str> {
@@ -43,55 +59,34 @@ impl Tool for ReadFile {
     }
 
     fn run<'a>(&'a self, args: Value, ctx: &'a ToolCtx) -> BoxFuture<'a, ToolOutput> {
-        Box::pin(async move { ToolOutput::from_result(read(&args, ctx).await) })
+        Box::pin(async move {
+            let res = async {
+                let raw = str_arg(&args, "path")?;
+                let offset = opt_u64(&args, "offset")?;
+                let limit = opt_u64(&args, "limit")?;
+                self.workspace.read_file(&ctx.cwd, &raw, offset, limit).await
+            }
+            .await;
+            ToolOutput::from_result(res)
+        })
     }
 }
 
-async fn read(args: &Value, ctx: &ToolCtx) -> Result<String, String> {
-    let raw = str_arg(args, "path")?;
-    let path = resolve_path(&ctx.cwd, &raw);
-    let meta = tokio::fs::metadata(&path).await.map_err(|e| format!("{raw}: {e}"))?;
-    if meta.is_dir() {
-        let mut rd = tokio::fs::read_dir(&path).await.map_err(|e| format!("{raw}: {e}"))?;
-        let mut names = Vec::new();
-        while let Some(entry) = rd.next_entry().await.map_err(|e| e.to_string())? {
-            let dir = entry.file_type().await.is_ok_and(|t| t.is_dir());
-            names.push(format!("{}{}", entry.file_name().to_string_lossy(), if dir { "/" } else { "" }));
-        }
-        names.sort();
-        return Ok(format!("{raw} is a directory:\n{}", names.join("\n")));
-    }
-    let bytes = tokio::fs::read(&path).await.map_err(|e| format!("{raw}: {e}"))?;
-    if bytes[..bytes.len().min(8000)].contains(&0) {
-        return Ok(format!("{raw} is a binary file ({} bytes)", bytes.len()));
-    }
-    let text = String::from_utf8_lossy(&bytes);
-    if text.is_empty() {
-        return Ok(format!("{raw} is empty"));
-    }
-    let offset = opt_u64(args, "offset")?.unwrap_or(1).max(1) as usize;
-    let limit = opt_u64(args, "limit")?.unwrap_or(DEFAULT_READ_LIMIT).max(1) as usize;
-    let total = text.lines().count();
-    if offset > total {
-        return Err(format!("offset {offset} is past the end of {raw} ({total} lines)"));
-    }
-    let mut out = String::new();
-    for (i, line) in text.lines().enumerate().skip(offset - 1).take(limit) {
-        let line: String = if line.chars().count() > MAX_LINE_CHARS {
-            line.chars().take(MAX_LINE_CHARS).chain("…".chars()).collect()
-        } else {
-            line.to_owned()
-        };
-        out.push_str(&format!("{:>6}\t{line}\n", i + 1));
-    }
-    let shown_end = (offset - 1 + limit).min(total);
-    if shown_end < total {
-        out.push_str(&format!("… {} more lines (continue with offset {})\n", total - shown_end, shown_end + 1));
-    }
-    Ok(out)
+pub struct WriteFile {
+    workspace: Arc<dyn Workspace>,
 }
 
-pub struct WriteFile;
+impl WriteFile {
+    pub fn new(workspace: Arc<dyn Workspace>) -> Self {
+        Self { workspace }
+    }
+}
+
+impl Default for WriteFile {
+    fn default() -> Self {
+        Self::new(Arc::new(LocalWorkspace))
+    }
+}
 
 impl Tool for WriteFile {
     fn guidance(&self) -> Option<&'static str> {
@@ -123,24 +118,28 @@ impl Tool for WriteFile {
             ToolOutput::from_result(async {
                 let raw = str_arg(&args, "path")?;
                 let content = str_arg(&args, "content")?;
-                let path = resolve_path(&ctx.cwd, &raw);
-                let existed = tokio::fs::try_exists(&path).await.unwrap_or(false);
-                if let Some(parent) = path.parent() {
-                    tokio::fs::create_dir_all(parent).await.map_err(|e| format!("{raw}: {e}"))?;
-                }
-                tokio::fs::write(&path, &content).await.map_err(|e| format!("{raw}: {e}"))?;
-                Ok(format!(
-                    "{} {raw} ({} lines)",
-                    if existed { "Overwrote" } else { "Created" },
-                    content.lines().count()
-                ))
+                self.workspace.write_file(&ctx.cwd, &raw, &content).await
             }
             .await)
         })
     }
 }
 
-pub struct EditFile;
+pub struct EditFile {
+    workspace: Arc<dyn Workspace>,
+}
+
+impl EditFile {
+    pub fn new(workspace: Arc<dyn Workspace>) -> Self {
+        Self { workspace }
+    }
+}
+
+impl Default for EditFile {
+    fn default() -> Self {
+        Self::new(Arc::new(LocalWorkspace))
+    }
+}
 
 impl Tool for EditFile {
     fn guidance(&self) -> Option<&'static str> {
@@ -173,45 +172,17 @@ impl Tool for EditFile {
 
     fn run<'a>(&'a self, args: Value, ctx: &'a ToolCtx) -> BoxFuture<'a, ToolOutput> {
         Box::pin(async move {
-            let res: Result<(String, usize), String> = async {
+            let res = async {
                 let raw = str_arg(&args, "path")?;
                 let old = str_arg(&args, "old_string")?;
                 let new = str_arg(&args, "new_string")?;
                 let all = opt_bool(&args, "replace_all");
-                if old.is_empty() {
-                    return Err("old_string must not be empty; use write_file to create files".into());
-                }
-                if old == new {
-                    return Err("old_string and new_string are identical".into());
-                }
-                let path = resolve_path(&ctx.cwd, &raw);
-                let text = tokio::fs::read_to_string(&path).await.map_err(|e| format!("{raw}: {e}"))?;
-                let count = text.matches(old.as_str()).count();
-                match count {
-                    0 => return Err(format!("old_string not found in {raw}")),
-                    n if n > 1 && !all => {
-                        return Err(format!(
-                            "old_string matches {n} times in {raw}; add surrounding context or set replace_all"
-                        ));
-                    }
-                    _ => {}
-                }
-                let first = text.find(old.as_str()).unwrap_or(0);
-                let line = text[..first].matches('\n').count() + 1;
-                let updated = if all { text.replace(old.as_str(), &new) } else { text.replacen(old.as_str(), &new, 1) };
-                tokio::fs::write(&path, updated).await.map_err(|e| format!("{raw}: {e}"))?;
-                Ok((
-                    format!(
-                        "Edited {raw}:{line} ({} replacement{})",
-                        if all { count } else { 1 },
-                        if all && count != 1 { "s" } else { "" }
-                    ),
-                    line,
-                ))
+                self.workspace.edit_file(&ctx.cwd, &raw, &old, &new, all).await
             }
             .await;
             match res {
-                Ok((msg, line)) => ToolOutput::ok(msg).with_edit_line(line),
+                Ok((msg, Some(line))) => ToolOutput::ok(msg).with_edit_line(line),
+                Ok((msg, None)) => ToolOutput::ok(msg),
                 Err(e) => ToolOutput::err(e),
             }
         })

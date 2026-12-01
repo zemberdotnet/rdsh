@@ -44,11 +44,15 @@ pub fn build(
     questions: Option<Arc<tools::ask::Questions>>,
 ) -> Result<Agent> {
     let dir = cfg.sessions_dir();
-    let (session_id, trace, history, turn_model) = match start {
+    let effective_cwd = match &cfg.agentvm {
+        Some(_) => Path::new("/workspace/work"),
+        None => cwd,
+    };
+    let (session_id, trace, history, turn_model, last_checkpoint) = match start {
         Start::New => {
             let id = new_session_id();
-            let t = Trace::create(&dir, &id, provider.model(), cwd, None)?;
-            (id, t, None, None)
+            let t = Trace::create(&dir, &id, provider.model(), effective_cwd, None)?;
+            (id, t, None, None, None)
         }
         Start::Resume(query) => {
             let path = trace::find_session(&dir, query)?;
@@ -57,11 +61,24 @@ pub fn build(
             // Only a model switched to mid-session (`:model`) outlives the run; otherwise the
             // session follows the configured model.
             let switched = loaded.turn_model.filter(|m| *m != loaded.model);
-            (loaded.session_id, t, Some(loaded.messages), switched)
+            (loaded.session_id, t, Some(loaded.messages), switched, loaded.last_checkpoint)
         }
     };
     let bash_timeout = Duration::from_secs(cfg.bash_timeout_secs);
-    let mut base = tools::builtin();
+    let workspace: Arc<dyn crate::workspace::Workspace> = match &cfg.agentvm {
+        Some(vm_cfg) => {
+            let mut vm_cfg = vm_cfg.clone();
+            if vm_cfg.ssh_program.is_empty() {
+                vm_cfg.ssh_program = cfg.ssh_program.clone();
+            }
+            Arc::new(crate::workspace::agentvm::AgentVmWorkspace::new(
+                vm_cfg,
+                last_checkpoint,
+            ))
+        }
+        None => Arc::new(crate::workspace::LocalWorkspace),
+    };
+    let mut base = tools::builtin_with_workspace(workspace.clone());
     if let Some(key) = &cfg.kagi_api_key {
         let kagi = Kagi::new(key.clone(), cfg.kagi_base_url.clone().unwrap_or_else(|| tools::web::DEFAULT_BASE_URL.into()))?;
         base.add(Arc::new(WebSearch(kagi.clone())));
@@ -78,10 +95,18 @@ pub fn build(
         Some(dir),
         session_id.clone(),
     )));
-    let jobs = tools::jobs::Jobs::new(std::env::temp_dir().join("rdsh-jobs").join(&session_id));
-    registry.add(Arc::new(tools::bash::Bash::with_jobs(jobs.clone())));
-    registry.add(Arc::new(tools::jobs::JobOutput::new(jobs.clone())));
-    registry.add(Arc::new(tools::jobs::JobKill::new(jobs.clone())));
+    let local_jobs = if workspace.is_remote() {
+        registry.add(Arc::new(tools::bash::Bash::with_workspace(workspace.clone(), true)));
+        registry.add(Arc::new(tools::jobs::JobOutput::with_workspace(workspace.clone())));
+        registry.add(Arc::new(tools::jobs::JobKill::with_workspace(workspace.clone())));
+        None
+    } else {
+        let jobs = tools::jobs::Jobs::new(std::env::temp_dir().join("rdsh-jobs").join(&session_id));
+        registry.add(Arc::new(tools::bash::Bash::with_jobs(jobs.clone())));
+        registry.add(Arc::new(tools::jobs::JobOutput::new(jobs.clone())));
+        registry.add(Arc::new(tools::jobs::JobKill::new(jobs.clone())));
+        Some(jobs)
+    };
     if let Some(q) = &questions {
         registry.add(Arc::new(tools::ask::AskTool::new(q.clone())));
     }
@@ -96,7 +121,7 @@ pub fn build(
         tools: Arc::new(registry),
         system_prompt,
         max_steps: cfg.max_steps,
-        cwd: cwd.to_owned(),
+        cwd: effective_cwd.to_owned(),
         bash_timeout,
         max_tool_output: cfg.max_tool_output_chars,
         trace: Some(trace),
@@ -108,7 +133,10 @@ pub fn build(
         None => Agent::new(opts),
     };
     agent.model = turn_model;
-    agent.enable_jobs(jobs);
+    agent.enable_workspace(workspace);
+    if let Some(jobs) = local_jobs {
+        agent.enable_jobs(jobs);
+    }
     if let Some(q) = questions {
         agent.set_questions(q);
     }

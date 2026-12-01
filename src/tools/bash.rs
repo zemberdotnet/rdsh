@@ -15,22 +15,41 @@ use super::{
 };
 use crate::llm::{BoxFuture, ToolSpec};
 
-/// When `jobs` is set, offers `run_in_background` and moves commands that outlive the foreground
-/// limit to a job instead of killing them. Subagents get the plain tool, since their jobs would
-/// die with them.
+/// When `jobs` is set (or `remote_background` on a remote workspace), offers `run_in_background`
+/// and moves commands that outlive the foreground limit to a job instead of killing them.
+/// Subagents get the plain tool, since their jobs would die with them.
 pub struct Bash {
     jobs: Option<Arc<jobs::Jobs>>,
+    workspace: Arc<dyn crate::workspace::Workspace>,
+    remote_background: bool,
 }
 
 impl Bash {
-    /// Foreground-only bash (for subagents and simple tests).
+    /// Foreground-only bash on the local host (for subagents and simple tests).
     pub fn new() -> Self {
-        Self { jobs: None }
+        Self {
+            jobs: None,
+            workspace: Arc::new(crate::workspace::LocalWorkspace),
+            remote_background: false,
+        }
     }
 
-    /// Bash with background job support backed by `jobs`.
+    /// Bash with background job support backed by local `jobs`.
     pub fn with_jobs(jobs: Arc<jobs::Jobs>) -> Self {
-        Self { jobs: Some(jobs) }
+        Self {
+            jobs: Some(jobs),
+            workspace: Arc::new(crate::workspace::LocalWorkspace),
+            remote_background: false,
+        }
+    }
+
+    /// Bash backed by an explicit `Workspace` (local host or `agentvm` microVM).
+    pub fn with_workspace(workspace: Arc<dyn crate::workspace::Workspace>, background: bool) -> Self {
+        Self { jobs: None, workspace, remote_background: background }
+    }
+
+    fn has_background(&self) -> bool {
+        self.jobs.is_some() || (self.workspace.is_remote() && self.remote_background)
     }
 }
 
@@ -42,7 +61,7 @@ impl Default for Bash {
 
 impl Tool for Bash {
     fn guidance(&self) -> Option<&'static str> {
-        Some(if self.jobs.is_some() {
+        Some(if self.has_background() {
             "Check the [exit code N] marker on bash results and investigate failures before moving on. Do not use bash to read, search, or edit files when a dedicated tool does it. Start servers, watchers and other long-running commands with run_in_background; you are told when a job finishes, so do not poll it with sleep. Kill jobs you no longer need with job_kill."
         } else {
             "Check the [exit code N] marker on bash results and investigate failures before moving on. Do not use bash to read, search, or edit files when a dedicated tool does it."
@@ -50,7 +69,7 @@ impl Tool for Bash {
     }
 
     fn spec(&self) -> ToolSpec {
-        if self.jobs.is_some() {
+        if self.has_background() {
             return ToolSpec {
                 name: "bash".into(),
                 description: "Run a command with `bash -c` in the working directory; returns stdout, stderr and the \
@@ -99,10 +118,60 @@ impl Tool for Bash {
                 Ok(t) => t.map(Duration::from_secs),
                 Err(e) => return ToolOutput::err(e),
             };
+            let background = self.has_background() && opt_bool(&args, "run_in_background");
+            if self.workspace.is_remote() {
+                return run_remote(self.workspace.as_ref(), &command, ctx, timeout, background).await;
+            }
             let jobs = self.jobs.as_ref();
-            let background = jobs.is_some() && opt_bool(&args, "run_in_background");
             run_command(&command, ctx, timeout, jobs, background).await
         })
+    }
+}
+
+/// Executes `command` inside a remote workspace (e.g. `agentvm` microVM).
+async fn run_remote(
+    workspace: &dyn crate::workspace::Workspace,
+    command: &str,
+    ctx: &ToolCtx,
+    timeout: Option<Duration>,
+    background: bool,
+) -> ToolOutput {
+    if background {
+        return match workspace.remote_job_start(&ctx.cwd, command, timeout).await {
+            Ok(started) => ToolOutput::ok(format!(
+                "Started background job {}; output goes to {}. Use job_output {} to inspect it.",
+                started.id, started.log_path, started.id
+            )),
+            Err(e) => ToolOutput::err(e),
+        };
+    }
+    let effective_timeout = timeout.or(Some(ctx.bash_timeout));
+    match workspace
+        .remote_exec(&ctx.cwd, command, effective_timeout, ctx.cancel.clone())
+        .await
+    {
+        Err(e) => ToolOutput::err(e),
+        Ok(r) if r.timed_out => ToolOutput::err(format!(
+            "command timed out after {}s",
+            effective_timeout.unwrap_or(ctx.bash_timeout).as_secs()
+        )),
+        Ok(r) => {
+            let mut text = format_output(r.stdout.as_bytes(), r.stderr.as_bytes());
+            let ok = r.exit_code == Some(0);
+            if !ok {
+                if !text.is_empty() && !text.ends_with('\n') {
+                    text.push('\n');
+                }
+                match r.exit_code {
+                    Some(c) => text.push_str(&format!("[exit code {c}]")),
+                    None => text.push_str("[terminated by signal]"),
+                }
+            }
+            if text.trim().is_empty() {
+                text = "(no output)".into();
+            }
+            ToolOutput { content: text, is_error: !ok, edit_line: None, subagent_session: None }
+        }
     }
 }
 

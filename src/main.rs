@@ -8,7 +8,7 @@ use std::{
 use anyhow::{Context, Result, bail};
 use clap::Parser;
 use rdsh::{
-    cli::{AuthCmd, Cli, Command, ConfigCmd, HubCmd, SessionCmd, UiArgs},
+    cli::{AuthCmd, Cli, Command, ConfigCmd, HubCmd, SessionCmd, UiArgs, VmArgs},
     config::{Config, HostConfig},
     headless,
     hub::{Factory, Hub, Notice, OpenKind, Request, net},
@@ -39,7 +39,7 @@ fn real_main() -> Result<i32> {
                 bail!("rdsh run needs a prompt");
             }
             let cwd = resolve_cwd(args.cwd.as_deref())?;
-            let mut cfg = load_config(&cwd, args.model.as_deref())?;
+            let mut cfg = load_config(&cwd, args.model.as_deref(), &args.vm)?;
             // Headless output usually feeds a script or another agent: no length routing.
             cfg.length_routing = false;
             runtime()?.block_on(async {
@@ -135,7 +135,7 @@ fn real_main() -> Result<i32> {
         Command::Hub(cmd) => match cmd {
             HubCmd::Serve(args) => {
                 let cwd = resolve_cwd(args.cwd.as_deref())?;
-                let cfg = load_config(&cwd, args.model.as_deref())?;
+                let cfg = load_config(&cwd, args.model.as_deref(), &args.vm)?;
                 let socket = args.socket.unwrap_or_else(net::default_socket);
                 let provider: Arc<dyn Provider> = providers::build(&cfg)?;
                 let idle = (cfg.serve_idle_secs > 0).then(|| Duration::from_secs(cfg.serve_idle_secs));
@@ -199,7 +199,7 @@ fn real_main() -> Result<i32> {
 /// Launches the browser UI and local web server (`rdsh` / `rdsh ui` / `rdsh web`).
 fn run_ui(args: UiArgs) -> Result<i32> {
     let cwd = resolve_cwd(args.cwd.as_deref())?;
-    let cfg = load_config(&cwd, args.model.as_deref())?;
+    let cfg = load_config(&cwd, args.model.as_deref(), &args.vm)?;
     // A session to resume opens in the page (it fails here when it does not exist).
     let session = match args.resume.as_deref() {
         Some(q) => {
@@ -274,10 +274,28 @@ fn resolve_cwd(cwd: Option<&Path>) -> Result<PathBuf> {
     }
 }
 
-fn load_config(cwd: &Path, model: Option<&str>) -> Result<Config> {
+fn load_config(cwd: &Path, model: Option<&str>, vm: &VmArgs) -> Result<Config> {
     let mut cfg = Config::load(cwd)?;
     if let Some(m) = model {
         cfg.model = m.to_owned();
+    }
+    if let Some(branch) = &vm.vm_branch {
+        let mut agentvm = cfg.agentvm.take().unwrap_or_default();
+        agentvm.branch = branch.clone();
+        agentvm.ssh_program = cfg.ssh_program.clone();
+        if !vm.vm_workers.is_empty() {
+            agentvm.workers = vm.vm_workers.clone();
+        }
+        if let Some(seed) = &vm.vm_seed {
+            agentvm.seed = Some(seed.clone());
+        }
+        if let Some(image) = &vm.vm_image {
+            agentvm.image = image.clone();
+        }
+        if let Some(provider_cmd) = &vm.vm_provider_cmd {
+            agentvm.worker_provider_cmd = Some(provider_cmd.clone());
+        }
+        cfg.agentvm = Some(agentvm);
     }
     Ok(cfg)
 }
@@ -396,7 +414,7 @@ fn factory(cfg: Config, default_cwd: PathBuf, provider: Arc<dyn Provider>) -> Fa
         match kind {
             OpenKind::New(dir) => {
                 let dir = dir.unwrap_or_else(|| default_cwd.clone());
-                if !dir.is_dir() {
+                if cfg.agentvm.is_none() && !dir.is_dir() {
                     bail!("{} is not a directory on this host", dir.display());
                 }
                 session::build(&cfg, &dir, provider.clone(), Start::New, questions)
@@ -472,6 +490,9 @@ fn print_trace(path: &Path) -> Result<()> {
             trace::TraceEvent::Error { message } => println!("\n✗ error: {message}"),
             trace::TraceEvent::Cancelled => println!("\n⨯ interrupted"),
             trace::TraceEvent::Turn { model, effort } => println!("\n── turn: {model}, thinking {}", effort.name()),
+            trace::TraceEvent::WorkspaceCheckpoint { branch, snapshot_id, tier, worker } => {
+                println!("    [checkpoint {branch} ({tier}) -> {snapshot_id} via {worker}]")
+            }
             _ => {}
         }
     }

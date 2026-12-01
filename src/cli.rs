@@ -104,6 +104,30 @@ pub enum Command {
     Trace(SessionTraceArgs),
 }
 
+/// Optional `agentvm` microVM workspace overrides (`--vm <BRANCH>`).
+#[derive(Args, Debug, Default, Clone, PartialEq, Eq)]
+pub struct VmArgs {
+    /// Run workspace & tools inside an `agentvm` microVM branch.
+    #[arg(long = "vm", value_name = "BRANCH")]
+    pub vm_branch: Option<String>,
+
+    /// Worker target for `--vm` (repeatable: `local` or SSH dest like `niwo@niwo`).
+    #[arg(long = "vm-worker", value_name = "DEST")]
+    pub vm_workers: Vec<String>,
+
+    /// Optional parent branch to CoW-fork/seed from when hydrating `--vm`.
+    #[arg(long = "vm-seed", value_name = "BRANCH")]
+    pub vm_seed: Option<String>,
+
+    /// Layer 1 VM image profile when creating a new `--vm` branch (default: fullstack).
+    #[arg(long = "vm-image", value_name = "NAME")]
+    pub vm_image: Option<String>,
+
+    /// Shell command executed to provision/locate a replacement spot worker on failover.
+    #[arg(long = "vm-provider-cmd", value_name = "CMD")]
+    pub vm_provider_cmd: Option<String>,
+}
+
 /// Options for launching the browser UI.
 #[derive(Args, Debug, Default, Clone, PartialEq, Eq)]
 pub struct UiArgs {
@@ -122,6 +146,9 @@ pub struct UiArgs {
     /// Also attach to the hub on an SSH host (repeatable; `DEST[:DIR]` or a config host name).
     #[arg(long = "host", value_name = "DEST[:DIR]")]
     pub hosts: Vec<String>,
+
+    #[command(flatten)]
+    pub vm: VmArgs,
 
     /// Hub socket path (default: $XDG_RUNTIME_DIR/rdsh/hub.sock).
     #[arg(long, value_name = "PATH")]
@@ -150,6 +177,9 @@ pub struct RunArgs {
     /// Model id (default: the last login's).
     #[arg(short = 'm', long, env = "RDSH_MODEL", value_name = "MODEL")]
     pub model: Option<String>,
+
+    #[command(flatten)]
+    pub vm: VmArgs,
 
     /// Prompt to send to the agent.
     #[arg(required = true, num_args = 1.., value_name = "PROMPT")]
@@ -259,6 +289,9 @@ pub struct HubServeArgs {
     /// Default model id for new sessions.
     #[arg(short = 'm', long, env = "RDSH_MODEL", value_name = "MODEL")]
     pub model: Option<String>,
+
+    #[command(flatten)]
+    pub vm: VmArgs,
 }
 
 /// Arguments for `rdsh hub connect`.
@@ -362,6 +395,7 @@ mod tests {
                 socket: Some(PathBuf::from("/tmp/h.sock")),
                 port: Some(8080),
                 no_open: true,
+                vm: VmArgs::default(),
             })
         );
     }
@@ -389,6 +423,7 @@ mod tests {
                 resume: Some("abc".into()),
                 model: Some("deepseek-flash".into()),
                 prompt: vec!["fix".into(), "tests".into()],
+                vm: VmArgs::default(),
             })
         );
         assert!(parse(&["rdsh", "run"]).is_err(), "run requires a prompt");
@@ -473,6 +508,7 @@ mod tests {
                 socket: Some(PathBuf::from("/tmp/h")),
                 cwd: Some(PathBuf::from("/dir")),
                 model: Some("m1".into()),
+                vm: VmArgs::default(),
             }))
         );
         assert_eq!(
@@ -481,6 +517,7 @@ mod tests {
                 socket: Some(PathBuf::from("/tmp/h")),
                 cwd: None,
                 model: None,
+                vm: VmArgs::default(),
             }))
         );
         assert_eq!(
@@ -563,6 +600,77 @@ mod tests {
             serve_res.unwrap().into_command(),
             Command::Hub(HubCmd::Serve(HubServeArgs {
                 model: Some("gpt-6.2-sol".into()),
+                ..HubServeArgs::default()
+            }))
+        );
+    }
+
+    #[test]
+    fn vm_flags_parse() {
+        let expected_vm = VmArgs {
+            vm_branch: Some("feat-1".into()),
+            vm_workers: vec!["niwo@niwo".into(), "ec2-user@10.0.0.2".into()],
+            vm_seed: Some("rdsh-base".into()),
+            vm_image: Some("rust".into()),
+            vm_provider_cmd: Some("coder ssh spot -- echo 10.0.0.2".into()),
+        };
+        let ui = parse(&[
+            "rdsh",
+            "--vm",
+            "feat-1",
+            "--vm-worker",
+            "niwo@niwo",
+            "--vm-worker",
+            "ec2-user@10.0.0.2",
+            "--vm-seed",
+            "rdsh-base",
+            "--vm-image",
+            "rust",
+            "--vm-provider-cmd",
+            "coder ssh spot -- echo 10.0.0.2",
+        ])
+        .unwrap()
+        .into_command();
+        assert_eq!(ui, Command::Ui(UiArgs { vm: expected_vm, ..UiArgs::default() }));
+
+        let run = parse(&[
+            "rdsh",
+            "run",
+            "--vm",
+            "feat-1",
+            "--vm-worker",
+            "niwo@niwo",
+            "check",
+            "status",
+        ])
+        .unwrap()
+        .into_command();
+        assert_eq!(
+            run,
+            Command::Run(RunArgs {
+                cwd: None,
+                resume: None,
+                model: None,
+                prompt: vec!["check".into(), "status".into()],
+                vm: VmArgs {
+                    vm_branch: Some("feat-1".into()),
+                    vm_workers: vec!["niwo@niwo".into()],
+                    ..VmArgs::default()
+                },
+            })
+        );
+
+        let serve = parse(&["rdsh", "hub", "serve", "--vm", "feat-1", "--vm-image", "rust"])
+            .unwrap()
+            .into_command();
+        assert_eq!(
+            serve,
+            Command::Hub(HubCmd::Serve(HubServeArgs {
+                vm: VmArgs {
+                    vm_branch: Some("feat-1".into()),
+                    vm_image: Some("rust".into()),
+                    ..VmArgs::default()
+                },
                 ..HubServeArgs::default()
             }))
         );

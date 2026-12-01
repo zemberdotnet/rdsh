@@ -97,6 +97,8 @@ pub struct Agent {
     jobs: Option<Arc<Jobs>>,
     /// Questions from `ask` waiting for the user; set by a client that can answer them.
     questions: Option<Arc<crate::tools::ask::Questions>>,
+    /// Workspace backend (defaults to `LocalWorkspace`, swappable to `AgentVmWorkspace`).
+    workspace: Arc<dyn crate::workspace::Workspace>,
 }
 
 impl Drop for Agent {
@@ -170,7 +172,24 @@ impl Agent {
 
     fn bare(opts: AgentOptions, history: Vec<Message>) -> Self {
         let specs = opts.tools.specs();
-        Self { opts, specs, history, usage: Usage::default(), effort: Effort::default(), model: None, diagrams: false, trace_failed: None, jobs: None, questions: None }
+        Self {
+            opts,
+            specs,
+            history,
+            usage: Usage::default(),
+            effort: Effort::default(),
+            model: None,
+            diagrams: false,
+            trace_failed: None,
+            jobs: None,
+            questions: None,
+            workspace: Arc::new(crate::workspace::LocalWorkspace),
+        }
+    }
+
+    /// Attaches an explicit workspace backend (e.g. `AgentVmWorkspace` over `agentvm serve`).
+    pub fn enable_workspace(&mut self, workspace: Arc<dyn crate::workspace::Workspace>) {
+        self.workspace = workspace;
     }
 
     /// Attaches background job tracking to this agent (for turn notes and cleanup on drop).
@@ -270,7 +289,7 @@ impl Agent {
         if !jobs_note {
             self.name_session(&input, &sink);
         }
-        let context = prompt::runtime_context(&self.opts.cwd);
+        let context = prompt::runtime_context_for(&self.opts.cwd, self.workspace.platform());
         let latest = self.history.iter().rev().find_map(|m| match m {
             Message::Context { content } => Some(content),
             _ => None,
@@ -315,6 +334,7 @@ impl Agent {
             self.push(Message::Directive { content });
         }
         let mut last_text = String::new();
+        let mut ran_tools = false;
         let max = match self.opts.max_steps {
             0 => usize::MAX,
             n => n,
@@ -359,9 +379,44 @@ impl Agent {
             self.warn_trace(&sink);
             sink(AgentEvent::Assistant { message: completion.message, usage: completion.usage });
             if calls.is_empty() {
+                if ran_tools && self.workspace.is_remote() {
+                    if let Some(cp) = self.workspace.take_pending_checkpoint() {
+                        self.log(TraceEvent::WorkspaceCheckpoint {
+                            branch: cp.branch,
+                            snapshot_id: cp.snapshot_id,
+                            tier: cp.tier,
+                            worker: cp.worker,
+                        });
+                    }
+                    match self
+                        .workspace
+                        .checkpoint(crate::workspace::CheckpointTier::Source, "turn-end")
+                        .await
+                    {
+                        Ok(Some(cp)) => self.log(TraceEvent::WorkspaceCheckpoint {
+                            branch: cp.branch,
+                            snapshot_id: cp.snapshot_id,
+                            tier: cp.tier,
+                            worker: cp.worker,
+                        }),
+                        Ok(None) => {}
+                        Err(e) => sink(AgentEvent::Warning(format!(
+                            "workspace checkpoint skipped: {e:#}"
+                        ))),
+                    }
+                }
                 return self.finish(&sink, last_text, false, None);
             }
+            ran_tools = true;
             let results = self.run_tools(&calls, &sink, &cancel).await;
+            if let Some(cp) = self.workspace.take_pending_checkpoint() {
+                self.log(TraceEvent::WorkspaceCheckpoint {
+                    branch: cp.branch,
+                    snapshot_id: cp.snapshot_id,
+                    tier: cp.tier,
+                    worker: cp.worker,
+                });
+            }
             for (call, (output, duration_ms)) in calls.into_iter().zip(results) {
                 self.log(TraceEvent::ToolMeta { call_id: call.id.clone(), is_error: output.is_error, duration_ms });
                 self.push(Message::Tool { call_id: call.id, name: call.name, content: output.content });
