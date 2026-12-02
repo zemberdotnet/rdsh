@@ -492,7 +492,7 @@ export class View {
         const prefix = m.action === "create" ? `new on ${m.provider}: ` : `fork ${m.provider}:${m.src ?? ""} → `;
         left += ` <span class="dim">${esc(prefix)}</span>${esc(m.text)}<span class="caret"> </span>`;
       } else {
-        const what = a.railFocus ? "sessions" : m.kind === "diagram" ? "hjkl pan · +/- zoom · 0 reset · Esc leaves" : m.kind === "form" ? "answering" : asking ? "the agent asks: i answers the form · o replies in words" : "chat";
+        const what = a.railFocus ? "sessions" : m.kind === "diagram" ? "hjkl pan · +/- zoom · 0 reset · Esc exit" : m.kind === "form" ? "form" : asking ? "input requested: i form · o reply" : "chat";
         left += `<span class="dim"> ${what} </span>`;
         if (a.flash) left += `<span class="${a.flashErr ? "err" : "run"}"> ${esc(a.flash)}</span>`;
       }
@@ -529,30 +529,35 @@ export class View {
     const H = (t: string) => `<span class="h">${t}</span>\n`;
     const K = (k: string, d: string) => `  <span class="k">${esc(k.padEnd(28))}</span>${esc(d)}\n`;
     el.innerHTML =
-      H("rdsh web") + `  <span class="dim">rdsh ${esc(this.app.version)} · vim keys where the browser allows</span>\n\n` +
-      H("Moving") + K("h j k l  w b e  0 ^ $", "counts work: 5j, 3w") + K("gg G 12G", "top, bottom, row") +
-      K("Ctrl-d Ctrl-u Ctrl-f Ctrl-b", "half page, page") + K("Ctrl-e Ctrl-y  zz zt zb", "scroll") + K("H M L", "top, middle, bottom of the screen") +
-      K("{ }", "previous / next entry") + "\n" +
-      H("Transcript") + K("Tab  za  Enter", "fold or unfold tool output and reasoning") + K("/ ? n N", "search (smart case)") + K("gx", "open the link under the cursor in a new tab") + K("Enter on a task", "open the subagent's session; Ctrl-o or q comes back") + "\n" +
-      H("Review") + K("c, or v/V then c", "comment on the line or selection (Enter in a file view); sent with your next message") +
-      K("Q", "the comment queue: j/k, e edit, dd delete, D clear, q back") +
-      K("F, :files", "files with uncommitted changes; Enter opens one, q comes back") +
-      K("v V y yy", "select and copy") + K("Enter on a diagram", "interact: hjkl pan, +/- zoom, 0 reset, Esc leaves") +
-      K("click in a diagram", "pick an item; it lands in the prompt as context") + "\n" +
-      H("Sessions") + K("Ctrl-Space h / l", "focus the rail / back (the browser keeps Ctrl-w)") + K("j k 3j g G 5G", "move; the main view previews") +
-      K("Enter, double-click", "switch to the session (resuming it); a host heading starts one") + K("W, :workspace", "workspaces: open, create (n), fork (f), park (p), remove (x)") + K("zh", "show or hide subagents finished over 5 min ago") +
-      K("y  S  r", "copy id, hide rail, refresh") + "\n" +
-      H("Prompt") + K("i a", "type; Enter sends, Shift-Enter or Ctrl-j newline, Esc leaves") +
-      K("↑ ↓ in an empty prompt", "recall queued messages first, or browse history if none") +
-      K("Enter / Esc in queued edit", "save in place / discard changes") +
-      K("Ctrl-Enter", "send now: every waiting message starts at once, as one") +
-      K("Tab", "complete the path before the cursor; a menu offers several matches") +
-      K("Shift-Tab", "thinking effort (the model name's color)") + K("Ctrl-c", "interrupt the running turn") + "\n" +
-      H("Commands") + K(":new [local|provider:id]  :ws", "new session or workspace picker (:ws fork, :ws park)") + K(":model [id]  :host user@box[:/dir]", "pick a model (or name one), add an SSH host") + K(":e path[:line]  :now", "open a file, send now") + K(":restart  :rail  :help", "restart the hub, toggle rail, this") +
-      H("Questions") + K("i, when the agent asks", "answer its form: Tab fields, Enter next, Ctrl-Enter next form or submit") +
-      K("o, or reply in words", "type an answer instead: your next message answers the form") + K("Esc", "back to the chat; the form waits") + "\n" +
-      "\n" + H("Diagrams") + `  <span class="dim">Ask for a diagram: the model answers with a \`\`\`d3 block, drawn in a sandboxed frame.\n  It gets d3, svg, g (pan/zoom layer), W, H, C (palette), CH (char width) and pick(label).\n  "// rows: N" sets the height, "// title: ..." the caption.</span>\n\n` +
-      `  <span class="dim">any key closes</span>`;
+      H("rdsh") + `  <span class="dim">${esc(this.app.version)} · modal keybindings</span>\n\n` +
+      H("Navigation") + K("h j k l  w b e  0 ^ $", "cursor movement (accepts counts: 5j, 3w)") + K("gg G 12G", "top, bottom, line") +
+      K("Ctrl-d Ctrl-u Ctrl-f Ctrl-b", "half-page / page scroll") + K("Ctrl-e Ctrl-y  zz zt zb", "line scroll / viewport align") + K("H M L", "viewport top, middle, bottom") +
+      K("{ }", "previous / next message") + "\n" +
+      H("Transcript") + K("Tab  za  Enter", "toggle tool output or reasoning fold") + K("/ ? n N", "smart-case search") + K("gx", "open URL under cursor") + K("Enter on task", "inspect subagent trace (Ctrl-o / q returns)") + "\n" +
+      H("Review") + K("c, v/V then c", "add review comment (Enter in file view); queued for next send") +
+      K("Q", "comment queue (j/k, e edit, dd delete, D clear, q close)") +
+      K("F, :files", "modified files via git status (Enter opens diff, q returns)") +
+      K("v V y yy", "select / yank") + K("Enter on diagram", "focus diagram (hjkl pan, +/- zoom, 0 reset, Esc exit)") +
+      K("click in diagram", "insert selected label into prompt") + "\n" +
+      H("Workspaces") + K("W, :ws", "workspace pane: Enter open, n new, f fork, p park, x rm, r refresh") +
+      K(":new [local|provider:id]", "open local or remote workspace session") +
+      K(":ws fork [id]  :ws park", "fork or park active workspace") + "\n" +
+      H("Sessions") + K("Ctrl-Space h / l", "focus rail / main pane") + K("j k 3j g G 5G", "move selection (main pane previews)") +
+      K("Enter, double-click", "open/resume session; host heading creates one") + K("zh", "toggle subagents finished >5m ago") +
+      K("y  S  r", "copy session id, toggle rail, refresh") + "\n" +
+      H("Prompt") + K("i a", "insert mode (Enter sends, Shift-Enter/Ctrl-j newline, Esc exits)") +
+      K("↑ ↓ (empty prompt)", "edit queued turns, then command history") +
+      K("Enter / Esc (queued edit)", "save / discard queued edit") +
+      K("Ctrl-Enter", "interrupt active turn and flush queued messages as one") +
+      K("Tab", "workspace-relative path completion") +
+      K("Shift-Tab", "cycle reasoning effort (in file view: switch diff base)") + K("Ctrl-c", "cancel active turn") + "\n" +
+      H("Commands") + K(":model [id]  :host dest[:dir]", "select model, attach remote hub over SSH") +
+      K(":e path[:line]  :now", "open file diff, flush queue now") +
+      K(":restart [all|web]  :rail", "restart hub/web server, toggle rail") +
+      K(":help", "show keybindings") + "\n" +
+      H("Forms") + K("i (when prompted)", "focus form (Tab next field, Enter next, Ctrl-Enter submit)") +
+      K("o", "respond with free-form prompt text instead") + K("Esc", "return to transcript (form stays pending)") + "\n" +
+      `  <span class="dim">press any key to close</span>`;
   }
 }
 

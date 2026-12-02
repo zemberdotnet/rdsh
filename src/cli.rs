@@ -13,20 +13,20 @@ use clap::{Args, Parser, Subcommand};
 const ENV_HELP: &str = "\
 ENVIRONMENT:
     RDSH_MODEL             Default model id
-    DEEPSEEK_API_KEY       DeepSeek API key; overrides `rdsh auth login` (also read from ./.env)
-    DEEPSEEK_BASE_URL      DeepSeek API base URL (default https://api.deepseek.com)
-    OPENAI_API_KEY         OpenAI API key; overrides `rdsh auth login chatgpt|openai`
-    OPENAI_BASE_URL        OpenAI API base URL (default https://api.openai.com/v1)
-    KAGI_API_KEY           Enables the web_search and web_fetch tools (also read from ./.env)
+    DEEPSEEK_API_KEY       DeepSeek API key (overrides stored login; also read from ./.env)
+    DEEPSEEK_BASE_URL      DeepSeek API base URL (default: https://api.deepseek.com)
+    OPENAI_API_KEY         OpenAI API key (overrides stored login; also read from ./.env)
+    OPENAI_BASE_URL        OpenAI API base URL (default: https://api.openai.com/v1)
+    KAGI_API_KEY           Kagi API key for web_search and web_fetch (also read from ./.env)
 
-Config file: ~/.config/rdsh/config.json (see `rdsh config path`).";
+Config: ~/.config/rdsh/config.json (`rdsh config path` prints all paths).";
 
-/// Coding agent for DeepSeek and OpenAI models, in the browser.
+/// Multi-workspace session hub and browser workbench.
 #[derive(Parser, Debug, PartialEq, Eq)]
 #[command(
     name = "rdsh",
     version,
-    about = "Coding agent for DeepSeek and OpenAI models, in the browser",
+    about = "Multi-workspace session hub and browser workbench",
     after_help = ENV_HELP,
     arg_required_else_help = true,
 )]
@@ -52,18 +52,18 @@ impl Cli {
 /// Top-level subcommands.
 #[derive(Subcommand, Debug, Clone, PartialEq, Eq)]
 pub enum Command {
-    /// Open the browser UI.
+    /// Start the browser workbench.
     #[command(alias = "web")]
     Ui(UiArgs),
 
-    /// Run one turn headless (stdout: answer, stderr: progress).
+    /// Execute a single headless turn (stdout: response, stderr: progress).
     Run(RunArgs),
 
-    /// Manage provider logins and credentials.
+    /// Manage model provider credentials.
     #[command(subcommand)]
     Auth(AuthCmd),
 
-    /// List, inspect, and prune recorded sessions.
+    /// List, inspect, and prune session traces.
     #[command(subcommand)]
     Session(SessionCmd),
 
@@ -71,55 +71,55 @@ pub enum Command {
     #[command(subcommand)]
     Hub(HubCmd),
 
-    /// Inspect effective configuration and storage paths.
+    /// Print effective configuration and storage paths.
     #[command(subcommand)]
     Config(ConfigCmd),
 
-    /// Backwards-compatible alias for `rdsh hub serve`.
+    /// Alias for `rdsh hub serve`.
     #[command(hide = true)]
     Serve(HubServeArgs),
 
-    /// Backwards-compatible alias for `rdsh hub connect`.
+    /// Alias for `rdsh hub connect`.
     #[command(hide = true)]
     Connect(HubConnectArgs),
 
-    /// Backwards-compatible alias for `rdsh auth login`.
+    /// Alias for `rdsh auth login`.
     #[command(hide = true)]
     Login(AuthLoginArgs),
 
-    /// Backwards-compatible alias for `rdsh auth logout`.
+    /// Alias for `rdsh auth logout`.
     #[command(hide = true)]
     Logout(AuthLogoutArgs),
 
-    /// Backwards-compatible alias for `rdsh session list`.
+    /// Alias for `rdsh session list`.
     #[command(hide = true)]
     Sessions(SessionListArgs),
 
-    /// Backwards-compatible alias for `rdsh session trace`.
+    /// Alias for `rdsh session trace`.
     #[command(hide = true)]
     Trace(SessionTraceArgs),
 }
 
-/// Optional `agentvm` microVM workspace overrides (`--vm <BRANCH>`).
+/// Ad-hoc remote VM workspace flags (`--vm <BRANCH>`).
 #[derive(Args, Debug, Default, Clone, PartialEq, Eq)]
 pub struct VmArgs {
-    /// Run workspace & tools inside an `agentvm` microVM branch.
+    /// Target workspace branch (registers an ad-hoc VM provider).
     #[arg(long = "vm", value_name = "BRANCH")]
     pub vm_branch: Option<String>,
 
-    /// Worker target for `--vm` (repeatable: `local` or SSH dest like `niwo@niwo`).
+    /// Worker target (`local` or SSH destination, e.g. `user@host`; repeatable).
     #[arg(long = "vm-worker", value_name = "DEST")]
     pub vm_workers: Vec<String>,
 
-    /// Optional parent branch to CoW-fork/seed from when hydrating `--vm`.
+    /// Parent branch to fork from when creating the workspace.
     #[arg(long = "vm-seed", value_name = "BRANCH")]
     pub vm_seed: Option<String>,
 
-    /// Layer 1 VM image profile when creating a new `--vm` branch (default: fullstack).
+    /// VM image profile name (default: fullstack).
     #[arg(long = "vm-image", value_name = "NAME")]
     pub vm_image: Option<String>,
 
-    /// Shell command executed to provision/locate a replacement spot worker on failover.
+    /// Command that outputs a worker destination on initial connect or failover.
     #[arg(long = "vm-provider-cmd", value_name = "CMD")]
     pub vm_provider_cmd: Option<String>,
 }
