@@ -7,6 +7,7 @@ import { applyRanges, esc, type ClassRange } from "./dom.ts";
 import { FormPanel } from "./form.ts";
 import { fit, SPIN, type Row, type Seg } from "./layout.ts";
 import { matches } from "./motion.ts";
+import { findWorkspaceInfo, isRemoteWorkspace, isRunningState, workspaceBadge } from "./workspace.ts";
 
 export const GUTTER = 2;
 export const RAIL_W = 28;
@@ -23,6 +24,7 @@ interface Fingerprints {
   overlaysKey: string;
   cursorKey: string;
   rail: string;
+  sessionHead: string;
   queue: string;
   comment: string;
   sep: string;
@@ -49,6 +51,7 @@ export class View {
     overlaysKey: "",
     cursorKey: "",
     rail: "",
+    sessionHead: "",
     queue: "",
     comment: "\u0000init",
     sep: "",
@@ -107,6 +110,8 @@ export class View {
   syncPanels() {
     const a = this.app;
     $("#rail").classList.toggle("hidden", !a.railOpen);
+    const head = $("#session-head");
+    if (head) head.hidden = !isRemoteWorkspace(a.shown().workspace);
     const q = a.previewing() || a.cur.readOnly ? null : a.cur.question;
     const wasOpen = this.form.open;
     this.form.sync(q);
@@ -115,6 +120,7 @@ export class View {
 
   draw() {
     const a = this.app;
+    this.drawSessionHead();
     this.drawTranscript();
     this.drawRail();
     this.drawQueue();
@@ -125,11 +131,45 @@ export class View {
     this.drawHelp();
     const v = a.cur;
     const title = a.railRows.find((r) => r.host === v.host && r.id === v.id)?.title;
-    const nextTitle = title ? `${fit(title, 40)} · rdsh` : "rdsh";
+    const wsBadge = workspaceBadge(v.workspace);
+    const nextTitle = title
+      ? `${fit(title, 40)}${wsBadge ? ` [${wsBadge}]` : ""} · rdsh`
+      : (wsBadge ? `[${wsBadge}] · rdsh` : "rdsh");
     if (nextTitle !== this.fp.title) {
       this.fp.title = nextTitle;
       document.title = nextTitle;
     }
+  }
+
+  private drawSessionHead() {
+    const el = $("#session-head");
+    if (!el) return;
+    const a = this.app;
+    const v = a.shown();
+    const ws = v.workspace;
+    if (!isRemoteWorkspace(ws)) {
+      this.fp.sessionHead = "";
+      return;
+    }
+    const badge = workspaceBadge(ws) ?? "";
+    const found = findWorkspaceInfo(a.providers(v.host), ws);
+    const state = found?.info?.state ?? "";
+    const cwd = ws.cwd ?? v.cwd;
+    const canFork = !!found?.provider.caps.can_fork;
+    const canPark = !!found?.provider.caps.can_park && (!found.info || isRunningState(state));
+    const key = `${badge}:${state}:${cwd}:${canFork ? 1 : 0}:${canPark ? 1 : 0}`;
+    if (key === this.fp.sessionHead) return;
+    this.fp.sessionHead = key;
+
+    const stateCls = isRunningState(state) ? "ok" : /^(error|failed)$/i.test(state) ? "bad" : "dim";
+    const left = `<span class="ws-badge">◆ ${esc(badge)}</span>`
+      + (state ? ` <span class="${stateCls}">${esc(state)}</span>` : "")
+      + (cwd ? ` <span class="dim">${esc(cwd)}</span>` : "");
+    let right = "";
+    if (canFork) right += `<span class="ws-btn" data-act="fork">fork</span>`;
+    if (canPark) right += `<span class="ws-btn" data-act="park">park</span>`;
+    right += `<span class="ws-btn" data-act="workspaces">workspaces</span>`;
+    el.innerHTML = `<span class="sh-l">${left}</span><span class="sh-r">${right}</span>`;
   }
 
   private visual(i: number): ClassRange[] {
@@ -275,14 +315,16 @@ export class View {
       const current = !r.header && r.host === a.cur.host && r.id === a.cur.id;
       if (!r.header && r.live === "running" && (r.depth > 0 || !current)) hasSpinner = true;
       const ok = r.header ? (a.hosts[r.host]?.connected ? 1 : 0) : 0;
-      rowsFp += `\u0001${r.host}:${r.id}:${r.header ? 1 : 0}:${r.depth}:${r.live ?? ""}:${ok}:${r.title}`;
+      const ws = r.depth === 0 ? (workspaceBadge(r.workspace) ?? "") : "";
+      rowsFp += `\u0001${r.host}:${r.id}:${r.header ? 1 : 0}:${r.depth}:${r.live ?? ""}:${ok}:${ws}:${r.title}`;
     }
     const spinIdx = hasSpinner ? a.spin % SPIN.length : -1;
-    const key = `${a.railFocus ? 1 : 0}:${a.railHidden}:${a.connected ? 1 : 0}:${a.cur.host}:${a.cur.id}:${sel}:${top}:${vis}:${spinIdx}:${rowsFp}`;
+    const hasRemote = a.hasRemoteProviders(a.cur.host);
+    const key = `${a.railFocus ? 1 : 0}:${a.railHidden}:${a.connected ? 1 : 0}:${hasRemote ? 1 : 0}:${a.cur.host}:${a.cur.id}:${sel}:${top}:${vis}:${spinIdx}:${rowsFp}`;
     if (key === this.fp.rail) return;
     this.fp.rail = key;
 
-    const head = `<div class="row"><span class="${a.railFocus ? "aqua" : "dim"} b"> SESSIONS</span>${a.railHidden ? `<span class="dim"> +${a.railHidden} old</span>` : ""}</div>`;
+    const head = `<div class="row rbar"><span><span class="${a.railFocus ? "aqua" : "dim"} b"> SESSIONS</span>${a.railHidden ? `<span class="dim"> +${a.railHidden} old</span>` : ""}</span><span class="rbtn" data-act="new" title="${hasRemote ? "Workspaces / new session" : "New session"}">+</span></div>`;
     const spin = SPIN[a.spin % SPIN.length] + " ";
     let html = head;
     if (!rows.length) html += `<div class="row dim"> ${a.connected ? "no sessions here yet" : "connecting…"}</div>`;
@@ -304,9 +346,20 @@ export class View {
         pre = "   ";
         [glyph, gc] = r.live === "running" ? [spin, "run"] : r.live === "done" ? ["● ", "ok"] : r.live === "failed" ? ["✗ ", "bad"] : ["· ", "dim"];
       }
-      const label = fit(r.title.replace(/\s+/g, " "), RAIL_W - pre.length - glyph.length - 1);
+      const cleanTitle = r.title.replace(/\s+/g, " ");
+      const avail = RAIL_W - pre.length - glyph.length - 1;
+      const ws = r.depth === 0 ? workspaceBadge(r.workspace) : null;
       const base = (r.depth ? "fgdim" : "") + (current ? " b" : "");
-      html += `<div class="row ${selected ? "rsel" : ""}" data-i="${i}">${pre}<span class="${gc}">${glyph}</span><span class="${selected ? "" : base}">${esc(label)}</span></div>`;
+      if (ws) {
+        const maxBadge = Math.min(ws.length, Math.max(8, Math.floor(avail / 2)));
+        const badgeText = fit(ws, maxBadge);
+        const titleW = Math.max(4, avail - badgeText.length - 1);
+        const label = fit(cleanTitle, titleW).padEnd(titleW);
+        html += `<div class="row ${selected ? "rsel" : ""}" data-i="${i}" title="${esc(`${cleanTitle} (${ws})`)}">${pre}<span class="${gc}">${glyph}</span><span class="${selected ? "" : base}">${esc(label)}</span> <span class="ws-badge">${esc(badgeText)}</span></div>`;
+      } else {
+        const label = fit(cleanTitle, avail);
+        html += `<div class="row ${selected ? "rsel" : ""}" data-i="${i}">${pre}<span class="${gc}">${glyph}</span><span class="${selected ? "" : base}">${esc(label)}</span></div>`;
+      }
     });
     el.innerHTML = html;
   }
@@ -421,20 +474,24 @@ export class View {
     const a = this.app;
     const m = a.modeState;
     const asking = m.kind !== "form" && this.form.open;
-    const minibuf = m.kind === "command" || m.kind === "search" ? m.text : "";
+    const minibuf = m.kind === "command" || m.kind === "search" || m.kind === "ws_prompt" ? m.text : "";
+    const promptMeta = m.kind === "ws_prompt" ? `${m.action}:${m.provider}:${m.src ?? ""}` : "";
     const fwd = m.kind === "search" ? (m.forward ? 1 : 0) : 0;
-    const leftKey = `${m.kind}:${minibuf}:${fwd}:${asking ? 1 : 0}:${a.railFocus ? 1 : 0}:${a.flash ?? ""}:${a.flashErr ? 1 : 0}`;
+    const leftKey = `${m.kind}:${minibuf}:${promptMeta}:${fwd}:${asking ? 1 : 0}:${a.railFocus ? 1 : 0}:${a.flash ?? ""}:${a.flashErr ? 1 : 0}`;
     if (leftKey !== this.fp.statusLeft) {
       this.fp.statusLeft = leftKey;
       const label = {
         normal: "NORMAL", insert: "INSERT", visual: "VISUAL", vline: "V-LINE",
-        command: "COMMAND", search: "SEARCH", diagram: "DIAGRAM", form: "FORM", comment: "COMMENT",
+        command: "COMMAND", search: "SEARCH", diagram: "DIAGRAM", form: "FORM", comment: "COMMENT", ws_prompt: "WORKSPACE",
       }[m.kind];
       // Classes, not style attributes: the page's CSP allows no inline styles.
       let left = `<span class="badge m-${m.kind}"> ${label} </span>`;
       if (m.kind === "command") left += ` :${esc(m.text)}<span class="caret"> </span>`;
       else if (m.kind === "search") left += ` ${m.forward ? "/" : "?"}${esc(m.text)}<span class="caret"> </span>`;
-      else {
+      else if (m.kind === "ws_prompt") {
+        const prefix = m.action === "create" ? `new on ${m.provider}: ` : `fork ${m.provider}:${m.src ?? ""} → `;
+        left += ` <span class="dim">${esc(prefix)}</span>${esc(m.text)}<span class="caret"> </span>`;
+      } else {
         const what = a.railFocus ? "sessions" : m.kind === "diagram" ? "hjkl pan · +/- zoom · 0 reset · Esc leaves" : m.kind === "form" ? "answering" : asking ? "the agent asks: i answers the form · o replies in words" : "chat";
         left += `<span class="dim"> ${what} </span>`;
         if (a.flash) left += `<span class="${a.flashErr ? "err" : "run"}"> ${esc(a.flash)}</span>`;
@@ -445,12 +502,14 @@ export class View {
     const v = a.shown();
     const pend = `${a.count ?? ""}${a.pending === "W" ? "^␣" : a.pending ?? ""}`;
     const host = a.hosts.length > 1 ? `${a.hosts[v.host]?.name ?? "?"} @ ` : "";
-    const rightKey = `${pend}:${v.id}:${v.length ?? ""}:${a.effort}:${v.model}:${v.usage.prompt_tokens}:${v.usage.completion_tokens}:${host}`;
+    const wsBadge = workspaceBadge(v.workspace);
+    const rightKey = `${pend}:${v.id}:${v.length ?? ""}:${a.effort}:${v.model}:${v.usage.prompt_tokens}:${v.usage.completion_tokens}:${host}:${wsBadge ?? ""}`;
     if (rightKey !== this.fp.statusRight) {
       this.fp.statusRight = rightKey;
       const k = (n: number) => (n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n));
+      const ws = wsBadge ? `<span class="ws-badge">${esc(wsBadge)}</span> · ` : "";
       const right = v.id
-        ? `${v.length ? `len ${esc(v.length)} · ` : ""}<span class="e-${a.effort}">${esc(v.model || "?")}</span> · ↑${k(v.usage.prompt_tokens)} ↓${k(v.usage.completion_tokens)} · ${esc(host + v.id.slice(0, 15))} `
+        ? `${ws}${v.length ? `len ${esc(v.length)} · ` : ""}<span class="e-${a.effort}">${esc(v.model || "?")}</span> · ↑${k(v.usage.prompt_tokens)} ↓${k(v.usage.completion_tokens)} · ${esc(host + v.id.slice(0, 15))} `
         : `<span class="e-${a.effort}">thinking ${a.effort}</span> `;
       $("#status .r").innerHTML = `${pend ? `<span class="fgdim">${esc(pend)}</span>   ` : ""}${right}`;
     }
@@ -481,7 +540,7 @@ export class View {
       K("v V y yy", "select and copy") + K("Enter on a diagram", "interact: hjkl pan, +/- zoom, 0 reset, Esc leaves") +
       K("click in a diagram", "pick an item; it lands in the prompt as context") + "\n" +
       H("Sessions") + K("Ctrl-Space h / l", "focus the rail / back (the browser keeps Ctrl-w)") + K("j k 3j g G 5G", "move; the main view previews") +
-      K("Enter, double-click", "switch to the session (resuming it); a host heading starts one") + K("zh", "show or hide subagents finished over 5 min ago") +
+      K("Enter, double-click", "switch to the session (resuming it); a host heading starts one") + K("W, :workspace", "workspaces: open, create (n), fork (f), park (p), remove (x)") + K("zh", "show or hide subagents finished over 5 min ago") +
       K("y  S  r", "copy id, hide rail, refresh") + "\n" +
       H("Prompt") + K("i a", "type; Enter sends, Shift-Enter or Ctrl-j newline, Esc leaves") +
       K("↑ ↓ in an empty prompt", "recall queued messages first, or browse history if none") +
@@ -489,7 +548,7 @@ export class View {
       K("Ctrl-Enter", "send now: every waiting message starts at once, as one") +
       K("Tab", "complete the path before the cursor; a menu offers several matches") +
       K("Shift-Tab", "thinking effort (the model name's color)") + K("Ctrl-c", "interrupt the running turn") + "\n" +
-      H("Commands") + K(":new  :model [id]  :host user@box[:/dir]", "new session, pick a model (or name one), add an SSH host") + K(":e path[:line]  :now", "open a file, send now") + K(":restart  :rail  :help", "restart the hub, toggle rail, this") +
+      H("Commands") + K(":new [local|provider:id]  :ws", "new session or workspace picker (:ws fork, :ws park)") + K(":model [id]  :host user@box[:/dir]", "pick a model (or name one), add an SSH host") + K(":e path[:line]  :now", "open a file, send now") + K(":restart  :rail  :help", "restart the hub, toggle rail, this") +
       H("Questions") + K("i, when the agent asks", "answer its form: Tab fields, Enter next, Ctrl-Enter next form or submit") +
       K("o, or reply in words", "type an answer instead: your next message answers the form") + K("Esc", "back to the chat; the form waits") + "\n" +
       "\n" + H("Diagrams") + `  <span class="dim">Ask for a diagram: the model answers with a \`\`\`d3 block, drawn in a sandboxed frame.\n  It gets d3, svg, g (pan/zoom layer), W, H, C (palette), CH (char width) and pick(label).\n  "// rows: N" sets the height, "// title: ..." the caption.</span>\n\n` +

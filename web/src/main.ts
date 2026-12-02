@@ -10,6 +10,7 @@ const input = document.querySelector("#input") as HTMLTextAreaElement;
 const commentInput = document.querySelector("#comment-input") as HTMLTextAreaElement;
 const main = document.querySelector("#main") as HTMLElement;
 const railEl = document.querySelector("#rail") as HTMLElement;
+const sessionHead = document.querySelector("#session-head") as HTMLElement;
 const formEl = document.querySelector("#form") as HTMLElement;
 
 let ws: WebSocket | null = null;
@@ -151,6 +152,14 @@ window.addEventListener("message", (ev) => {
 view.frames.onChange = redraw;
 
 railEl.addEventListener("mousedown", (ev) => {
+  const act = (ev.target as HTMLElement).closest("[data-act='new']") as HTMLElement | null;
+  if (act) {
+    ev.preventDefault();
+    if (document.activeElement === input) input.blur();
+    app.startNew(app.railSel?.host ?? app.cur.host);
+    redraw();
+    return;
+  }
   const row = (ev.target as HTMLElement).closest(".row[data-i]") as HTMLElement | null;
   if (!row) return;
   ev.preventDefault();
@@ -159,8 +168,21 @@ railEl.addEventListener("mousedown", (ev) => {
   app.selectRail(Number(row.dataset.i));
   redraw();
 });
-railEl.addEventListener("dblclick", () => {
+railEl.addEventListener("dblclick", (ev) => {
+  if ((ev.target as HTMLElement).closest("[data-act]")) return;
   app.openSelected();
+  redraw();
+});
+
+sessionHead?.addEventListener("mousedown", (ev) => {
+  const btn = (ev.target as HTMLElement).closest("[data-act]") as HTMLElement | null;
+  if (!btn) return;
+  ev.preventDefault();
+  if (document.activeElement === input) input.blur();
+  const act = btn.dataset.act;
+  if (act === "fork") app.forkActiveWorkspace();
+  else if (act === "park") app.parkActiveWorkspace();
+  else if (act === "workspaces") app.openWorkspaces(app.shown().host);
   redraw();
 });
 
@@ -180,6 +202,23 @@ main.addEventListener("mousedown", (ev) => {
   c.col = Math.max(0, raw);
   c.want = c.col;
   c.follow = false;
+  const ws = app.workspaceView;
+  if (ws) {
+    const hit = ws.hits.find((h) => h.row === c.row && raw >= h.start && raw < h.end);
+    if (hit) {
+      ws.sel = hit.item;
+      app.workspaceAction(hit.act);
+      redraw();
+      return;
+    }
+    const idx = ws.itemRows.indexOf(c.row);
+    if (idx >= 0) {
+      ws.sel = idx;
+      if (ev.detail >= 2) app.workspaceAction("open");
+      redraw();
+      return;
+    }
+  }
   const href = raw >= 0 ? linkAt(app.rows[c.row], raw) : undefined;
   if (href) app.openHref(href);
   else if (raw < 0 && app.rows[c.row]?.g[0].trim()) keys.fold();

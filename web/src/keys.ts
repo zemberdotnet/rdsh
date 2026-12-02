@@ -1,7 +1,7 @@
 // The browser keeps Ctrl-w (close tab), so window commands use Ctrl-Space as the prefix;
 // Ctrl-w still works where the browser lets the page have it (an app window).
 
-import type { App, CommentQueuePane, ListPane } from "./app.ts";
+import type { App, CommentQueuePane, ListPane, WorkspacePane } from "./app.ts";
 import type { FileView } from "./fileview.ts";
 import { linkAt, parseFileHref, type Row } from "./layout.ts";
 import { entryJump, find, wordBack, wordEnd, wordForward } from "./motion.ts";
@@ -61,7 +61,7 @@ export class Keys {
       return true;
     }
     const mode = a.modeState;
-    if ((key === "C-Space" || key === "C-w") && mode.kind !== "insert" && mode.kind !== "command" && mode.kind !== "search") {
+    if ((key === "C-Space" || key === "C-w") && mode.kind !== "insert" && mode.kind !== "command" && mode.kind !== "search" && mode.kind !== "ws_prompt") {
       if (mode.kind === "diagram") this.leaveDiagram();
       a.pending = "W";
       return true;
@@ -74,6 +74,7 @@ export class Keys {
         return false;
       case "command":
       case "search":
+      case "ws_prompt":
         return this.minibuf(key);
       case "diagram":
         if (key === "Escape" || key === "q") this.leaveDiagram();
@@ -87,9 +88,13 @@ export class Keys {
   private minibuf(key: string): boolean {
     const a = this.app;
     const m = a.modeState;
-    if (m.kind !== "command" && m.kind !== "search") return false;
-    if (key === "Escape") a.enterNormal();
+    if (m.kind !== "command" && m.kind !== "search" && m.kind !== "ws_prompt") return false;
+    if (key === "Escape" || key === "C-c") a.enterNormal();
     else if (key === "Enter") {
+      if (m.kind === "ws_prompt") {
+        a.submitWorkspacePrompt();
+        return true;
+      }
       const text = m.text;
       const isSearch = m.kind === "search";
       const fwd = isSearch ? m.forward : true;
@@ -147,7 +152,13 @@ export class Keys {
         if (r && !r.header) a.copyText(r.id, r.id);
         break;
       }
-      case "r": a.request(a.railRows[i]?.host ?? 0, { type: "list" }); a.setFlash("sessions reloaded"); break;
+      case "r": {
+        const host = a.railRows[i]?.host ?? 0;
+        a.request(host, { type: "list" });
+        a.refreshWorkspaces(host);
+        a.setFlash("sessions reloaded");
+        break;
+      }
       case "S": a.railOpen = false; a.focusRail(false); break;
       case "i": case "a": a.focusRail(false); this.startInsert(); break;
       case ":": a.enterCommand(); break;
@@ -162,6 +173,7 @@ export class Keys {
     const pane = a.panes.top();
     if (pane?.kind === "queue") return this.queueKey(pane, key);
     if (pane?.kind === "list") return this.listKey(pane, key);
+    if (pane?.kind === "workspaces") return this.workspaceKey(pane, key);
     const activeFile = pane?.kind === "file" ? pane.view : null;
     const c = a.cursor();
     const rows = a.rows;
@@ -247,6 +259,7 @@ export class Keys {
       case "c": a.beginComment(); break;
       case "Q": a.openQueue(); break;
       case "F": a.changedFiles(); break;
+      case "W": a.openWorkspaces(); break;
       case "q": if (!a.cur.readOnly || !a.goBack()) return false; break;
       case "Escape": a.lastSearch = null; break;
       case "F1": a.help = true; break;
@@ -344,6 +357,28 @@ export class Keys {
       case "Enter": case "l": a.pickListed(); break;
       case "q": case "Escape": case "h": a.closeList(); break;
       case "i": a.closeList(); this.startInsert(); break;
+      case ":": a.enterCommand(); break;
+      default: return false;
+    }
+    return true;
+  }
+
+  private workspaceKey(w: WorkspacePane, key: string): boolean {
+    const a = this.app;
+    const n = Math.max(1, w.items.length);
+    switch (key) {
+      case "j": case "ArrowDown": w.sel = Math.min(n - 1, w.sel + 1); break;
+      case "k": case "ArrowUp": w.sel = Math.max(0, w.sel - 1); break;
+      case "g": case "Home": w.sel = 0; break;
+      case "G": case "End": w.sel = n - 1; break;
+      case "Enter": case "l": a.workspaceAction("open"); break;
+      case "n": a.workspaceAction("create"); break;
+      case "f": a.workspaceAction("fork"); break;
+      case "p": a.workspaceAction("park"); break;
+      case "x": case "Delete": a.workspaceAction("remove"); break;
+      case "r": a.refreshWorkspaces(w.host); a.setFlash("refreshing workspaces…"); break;
+      case "q": case "Escape": case "h": a.closeWorkspaces(); break;
+      case "i": a.closeWorkspaces(); this.startInsert(); break;
       case ":": a.enterCommand(); break;
       default: return false;
     }

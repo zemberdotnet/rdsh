@@ -1,8 +1,16 @@
 import { splitLine } from "./layout.ts";
+import { parseWorkspaceSpec } from "./workspace.ts";
 
 export interface CommandContext {
   showHelp(): void;
+  startNew(): void;
   newSession(): void;
+  openWorkspaces(): void;
+  refreshWorkspaces(): void;
+  openWorkspace(provider: string, id: string): void;
+  createWorkspace(provider: string, id: string): void;
+  forkActiveWorkspace(dst?: string): void;
+  parkActiveWorkspace(): void;
   pickModel(): void;
   setModel(model: string): void;
   addHost(spec: string): void;
@@ -25,8 +33,36 @@ export function dispatchCommand(cmd: string, ctx: CommandContext): void {
       ctx.showHelp();
       return;
     case "new":
-      ctx.newSession();
+      if (!arg) ctx.startNew();
+      else if (arg === "local") ctx.newSession();
+      else {
+        const ws = parseWorkspaceSpec(arg);
+        if (ws) ctx.openWorkspace(ws.provider, ws.id);
+        else ctx.setFlash("usage: :new [local | provider:id]", true);
+      }
       return;
+    case "workspace":
+    case "workspaces":
+    case "ws": {
+      const [sub, ...subRest] = rest;
+      if (!sub) {
+        ctx.openWorkspaces();
+      } else if (sub === "refresh" || sub === "list") {
+        ctx.refreshWorkspaces();
+      } else if (sub === "fork") {
+        ctx.forkActiveWorkspace(subRest.join(" ").trim() || undefined);
+      } else if (sub === "park") {
+        ctx.parkActiveWorkspace();
+      } else if (sub === "new") {
+        if (subRest.length >= 2) ctx.createWorkspace(subRest[0], subRest.slice(1).join(" "));
+        else ctx.setFlash("usage: :ws new <provider> <id>", true);
+      } else {
+        const ws = parseWorkspaceSpec(arg);
+        if (ws) ctx.openWorkspace(ws.provider, ws.id);
+        else ctx.setFlash("usage: :ws [refresh | fork [id] | park | new <provider> <id> | provider:id]", true);
+      }
+      return;
+    }
     case "q":
     case "q!":
     case "qa":

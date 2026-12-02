@@ -1,4 +1,5 @@
-import { millis, type SessionInfo } from "./proto.ts";
+import { millis, type SessionInfo, type WorkspaceRef } from "./proto.ts";
+import { isRemoteWorkspace } from "./workspace.ts";
 
 export type Live = "running" | "done" | "failed";
 
@@ -12,6 +13,7 @@ export interface RailRow {
   title: string;
   live: Live | null;
   finished: number | null;
+  workspace?: WorkspaceRef;
 }
 
 export const STALE_SUBAGENT_MS = 5 * 60 * 1000;
@@ -53,9 +55,18 @@ export function build(host: number, h: HostRail): RailRow[] {
   }
   const rows: RailRow[] = [];
   for (const s of h.recorded) {
-    if (s.parent || (h.filter != null && s.cwd !== h.filter)) continue;
+    if (s.parent || (h.filter != null && !isRemoteWorkspace(s.workspace) && s.cwd !== h.filter)) continue;
     const title = s.slug || s.title;
-    rows.push({ id: s.id, host, header: false, depth: 0, title, live: h.running.has(s.id) ? "running" : null, finished: null });
+    rows.push({
+      id: s.id,
+      host,
+      header: false,
+      depth: 0,
+      title,
+      live: h.running.has(s.id) ? "running" : null,
+      finished: null,
+      workspace: s.workspace,
+    });
     const children = subs.get(s.id);
     if (children) rows.push(...children.sort((a, b) => subNumber(a.id) - subNumber(b.id)));
   }

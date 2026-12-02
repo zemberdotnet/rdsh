@@ -7,13 +7,17 @@ import {
   createCommentQueuePane,
   createFilePane,
   createListPane,
+  createWorkspacePane,
   listRows,
   PaneStack,
   queueRows,
+  workspaceRows,
   type CommentQueuePane,
   type ListItem,
   type ListPane,
   type OverlayPane,
+  type WorkspaceAction,
+  type WorkspacePane,
 } from "./panes.ts";
 import { PathCompleter, PathResolver } from "./paths.ts";
 import { browserPlatform, type Platform } from "./platform.ts";
@@ -24,17 +28,27 @@ import {
   type ClientMsg,
   type Effort,
   type Notice,
+  type ProviderSummary,
   type Request,
   type ServerMsg,
   type Snapshot,
+  type WorkspaceRef,
 } from "./proto.ts";
 import { rail, type RailRow } from "./rail.ts";
 import { SessionView, type Cursor, type Hooks } from "./session.ts";
+import {
+  buildWorkspaceItems,
+  findWorkspaceInfo,
+  hasRemoteProviders as hasRemote,
+  isRemoteWorkspace,
+  isRunningState,
+  remoteProviders,
+} from "./workspace.ts";
 
-export type { Host, ListItem, ListPane, CommentQueuePane, OverlayPane, Platform };
+export type { Host, ListItem, ListPane, CommentQueuePane, WorkspacePane, WorkspaceAction, OverlayPane, Platform };
 export { browserPlatform, PaneStack };
 
-export type ModeKind = "normal" | "insert" | "command" | "search" | "visual" | "vline" | "diagram" | "form" | "comment";
+export type ModeKind = "normal" | "insert" | "command" | "search" | "visual" | "vline" | "diagram" | "form" | "comment" | "ws_prompt";
 export type Mode = ModeKind;
 
 export type CommentTarget =
@@ -50,7 +64,8 @@ export type ModeState =
   | { kind: "visual"; anchor: { row: number; col: number } }
   | { kind: "vline"; anchor: { row: number; col: number } }
   | { kind: "diagram"; diagram: Diagram }
-  | { kind: "comment"; target: CommentTarget };
+  | { kind: "comment"; target: CommentTarget }
+  | { kind: "ws_prompt"; action: "create" | "fork"; host: number; provider: string; src?: string; text: string };
 
 const sessionKey = (host: number, id: string) => `${host}\u0000${id}`;
 
@@ -105,6 +120,8 @@ export class App {
   private pathCompleter = new PathCompleter();
   private pendingFile: { host: number; cwd: string; line?: number } | null = null;
   private pendingFiles: { host: number; cwd: string } | null = null;
+  /** Newly created/forked workspace waiting for its `workspaces` broadcast to open a session. */
+  private pendingWorkspaceOpen: { host: number; provider: string; id: string } | null = null;
   /** Sessions left by opening a subagent from the chat; Ctrl-o (or q in the trace) returns. */
   private back: SessionView[] = [];
   private layoutCache: { view: SessionView; v: number; cols: number; epoch: number; spin: number; animating: boolean; rows: Row[] } | null = null;
@@ -141,6 +158,19 @@ export class App {
     return p?.kind === "queue" ? p : null;
   }
 
+  get workspaceView(): WorkspacePane | null {
+    const p = this.panes.top();
+    return p?.kind === "workspaces" ? p : null;
+  }
+
+  providers(host = this.cur.host): ProviderSummary[] {
+    return this.hostStore.providers(host);
+  }
+
+  hasRemoteProviders(host = this.cur.host): boolean {
+    return hasRemote(this.providers(host));
+  }
+
   get openUrl(): Platform["openUrl"] { return this.platform.openUrl; }
   set openUrl(fn: Platform["openUrl"]) { this.platform.openUrl = fn; }
 
@@ -170,6 +200,7 @@ export class App {
   setMinibuf(text: string) {
     if (this.modeState.kind === "command") this.modeState = { kind: "command", text };
     else if (this.modeState.kind === "search") this.modeState = { kind: "search", text, forward: this.modeState.forward };
+    else if (this.modeState.kind === "ws_prompt") this.modeState = { ...this.modeState, text };
   }
 
   request(host: number, request: Request): boolean {
@@ -203,6 +234,7 @@ export class App {
 
   onSocketClosed() {
     this.connected = false;
+    this.pendingWorkspaceOpen = null;
     this.hostStore.disconnectAll();
     this.clearQueues();
   }
@@ -257,6 +289,7 @@ export class App {
       case "disconnected": {
         const h = this.hostStore.onDisconnected(m.host);
         if (!h) break;
+        if (this.pendingWorkspaceOpen?.host === m.host) this.pendingWorkspaceOpen = null;
         for (const v of this.views.values()) if (v.host === m.host) v.running = false;
         this.clearQueues(m.host);
         this.setFlash(m.reason ? `${h.name}: ${m.reason}` : `lost the connection to ${h.name} — reconnecting…`, true);
@@ -330,6 +363,7 @@ export class App {
         if (!res) break;
         this.request(host, { type: "watch_queue" });
         if (res.reconnected) {
+          this.request(host, { type: "list_workspaces" });
           for (const v of this.views.values()) {
             if (v.host === host && !v.readOnly && v.id) this.request(host, { type: "open", session_id: v.id });
           }
@@ -350,6 +384,19 @@ export class App {
         this.hostStore.updateSessions(host, n.recorded, n.open, n.running);
         break;
       }
+      case "workspaces": {
+        this.hostStore.updateWorkspaces(host, n.providers);
+        const want = this.pendingWorkspaceOpen;
+        if (want && want.host === host) {
+          const prov = n.providers.find((p) => p.name === want.provider);
+          if (prov && (!prov.caps.can_list || prov.workspaces.some((w) => w.id === want.id))) {
+            this.pendingWorkspaceOpen = null;
+            this.closeWorkspaces();
+            this.openWorkspaceSession(host, want.provider, want.id);
+          }
+        }
+        break;
+      }
       case "opened":
         this.install(host, n.snapshot, this.claims(host, n.snapshot.session_id), false);
         break;
@@ -359,6 +406,7 @@ export class App {
           session_id: n.session_id,
           model: "trace",
           cwd: n.cwd,
+          workspace: this.hostStore.recordedWorkspace(host, n.session_id),
           history: n.history,
           turn: [],
           running: false,
@@ -443,6 +491,7 @@ export class App {
       }
       case "error":
         this.pendingOpen = null;
+        if (this.pendingWorkspaceOpen?.host === host) this.pendingWorkspaceOpen = null;
         this.setFlash(this.hosts.length > 1 ? `${h.name}: ${n.message}` : n.message, true);
         break;
     }
@@ -576,8 +625,7 @@ export class App {
     this.enterNormal();
     if (!r) return;
     if (r.header) {
-      this.setFlash(`starting a session on ${this.hosts[r.host].name}…`);
-      return this.newSession(r.host);
+      return this.startNew(r.host);
     }
     if (r.host === this.cur.host && r.id === this.cur.id) return;
     const k = sessionKey(r.host, r.id);
@@ -604,7 +652,207 @@ export class App {
 
   newSession(host = this.cur.host) {
     this.pendingOpen = { host, id: null };
-    this.request(host, { type: "new", cwd: this.newSessionDir(host) });
+    if (this.request(host, { type: "new", cwd: this.newSessionDir(host) })) {
+      const name = this.hosts[host]?.name;
+      if (this.hosts.length > 1 && name) this.setFlash(`starting a session on ${name}…`);
+    }
+  }
+
+  startNew(host = this.cur.host) {
+    if (this.hasRemoteProviders(host)) this.openWorkspaces(host);
+    else this.newSession(host);
+  }
+
+  refreshWorkspaces(host = this.cur.host) {
+    this.request(host, { type: "list_workspaces" });
+  }
+
+  openWorkspaces(host = this.cur.host) {
+    this.railFocus = false;
+    this.panes.pushOrReplaceTop(createWorkspacePane(host));
+    this.enterNormal();
+    this.request(host, { type: "list_workspaces" });
+  }
+
+  closeWorkspaces() {
+    this.panes.popKind("workspaces");
+  }
+
+  openWorkspaceSession(host: number, provider: string, id: string, cwd?: string) {
+    const p = this.hostStore.findProvider(host, provider);
+    const resolvedCwd = cwd ?? p?.default_cwd;
+    const workspace: WorkspaceRef = resolvedCwd !== undefined ? { provider, id, cwd: resolvedCwd } : { provider, id };
+    this.pendingOpen = { host, id: null };
+    if (this.request(host, { type: "new", workspace })) {
+      this.setFlash(`opening ${provider}:${id}…`);
+    }
+  }
+
+  promptCreateWorkspace(host: number, provider: string) {
+    const p = this.hostStore.findProvider(host, provider);
+    if (p && !p.caps.can_create) {
+      this.setFlash(`${provider} does not support creating workspaces`, true);
+      return;
+    }
+    this.railFocus = false;
+    this.modeState = { kind: "ws_prompt", action: "create", host, provider, text: "" };
+  }
+
+  promptForkWorkspace(host: number, provider: string, src: string) {
+    const p = this.hostStore.findProvider(host, provider);
+    if (p && !p.caps.can_fork) {
+      this.setFlash(`${provider} does not support forking workspaces`, true);
+      return;
+    }
+    this.railFocus = false;
+    this.modeState = { kind: "ws_prompt", action: "fork", host, provider, src, text: "" };
+  }
+
+  submitWorkspacePrompt() {
+    const m = this.modeState;
+    if (m.kind !== "ws_prompt") return;
+    const id = m.text.trim();
+    this.enterNormal();
+    if (!id) {
+      this.setFlash("workspace id cannot be empty", true);
+      return;
+    }
+    if (m.action === "create") this.createWorkspace(m.host, m.provider, id);
+    else if (m.src) this.forkWorkspace(m.host, m.provider, m.src, id);
+  }
+
+  createWorkspace(host: number, provider: string, id: string) {
+    const p = this.hostStore.findProvider(host, provider);
+    if (p && !p.caps.can_create) {
+      this.setFlash(`${provider} does not support creating workspaces`, true);
+      return;
+    }
+    this.pendingWorkspaceOpen = { host, provider, id };
+    if (this.request(host, { type: "create_workspace", provider, id })) {
+      this.setFlash(`creating workspace ${provider}:${id}…`);
+    } else {
+      this.pendingWorkspaceOpen = null;
+    }
+  }
+
+  forkWorkspace(host: number, provider: string, src: string, dst: string) {
+    const p = this.hostStore.findProvider(host, provider);
+    if (p && !p.caps.can_fork) {
+      this.setFlash(`${provider} does not support forking workspaces`, true);
+      return;
+    }
+    this.pendingWorkspaceOpen = { host, provider, id: dst };
+    if (this.request(host, { type: "fork_workspace", provider, src, dst })) {
+      this.setFlash(`forking ${provider}:${src} → ${dst}…`);
+    } else {
+      this.pendingWorkspaceOpen = null;
+    }
+  }
+
+  parkWorkspace(host: number, provider: string, id: string) {
+    const p = this.hostStore.findProvider(host, provider);
+    if (p && !p.caps.can_park) {
+      this.setFlash(`${provider} does not support parking workspaces`, true);
+      return;
+    }
+    if (this.request(host, { type: "park_workspace", provider, id })) {
+      this.setFlash(`parking ${provider}:${id}…`);
+    }
+  }
+
+  removeWorkspace(host: number, provider: string, id: string) {
+    const p = this.hostStore.findProvider(host, provider);
+    if (p && !p.caps.can_remove) {
+      this.setFlash(`${provider} does not support removing workspaces`, true);
+      return;
+    }
+    if (this.request(host, { type: "remove_workspace", provider, id })) {
+      this.setFlash(`removing ${provider}:${id}…`);
+    }
+  }
+
+  forkActiveWorkspace(dst?: string) {
+    const v = this.shown();
+    if (!isRemoteWorkspace(v.workspace)) {
+      this.setFlash("active session is not in a remote workspace", true);
+      return;
+    }
+    const found = findWorkspaceInfo(this.providers(v.host), v.workspace);
+    if (found && !found.provider.caps.can_fork) {
+      this.setFlash(`${v.workspace.provider} does not support forking workspaces`, true);
+      return;
+    }
+    if (dst) this.forkWorkspace(v.host, v.workspace.provider, v.workspace.id, dst);
+    else this.promptForkWorkspace(v.host, v.workspace.provider, v.workspace.id);
+  }
+
+  parkActiveWorkspace() {
+    const v = this.shown();
+    if (!isRemoteWorkspace(v.workspace)) {
+      this.setFlash("active session is not in a remote workspace", true);
+      return;
+    }
+    const found = findWorkspaceInfo(this.providers(v.host), v.workspace);
+    if (found && !found.provider.caps.can_park) {
+      this.setFlash(`${v.workspace.provider} does not support parking workspaces`, true);
+      return;
+    }
+    if (found?.info && !isRunningState(found.info.state)) {
+      this.setFlash(`${v.workspace.provider}:${v.workspace.id} is already ${found.info.state}`);
+      return;
+    }
+    this.parkWorkspace(v.host, v.workspace.provider, v.workspace.id);
+  }
+
+  workspaceAction(act: WorkspaceAction) {
+    const w = this.workspaceView;
+    if (!w) return;
+    const providers = this.providers(w.host);
+    const items = buildWorkspaceItems(providers);
+    w.items = items;
+    if (!items.length) return;
+    w.sel = Math.max(0, Math.min(w.sel, items.length - 1));
+    const item = items[w.sel];
+    if (act === "open") {
+      if (item.kind === "local") {
+        this.closeWorkspaces();
+        this.newSession(w.host);
+      } else if (item.kind === "attach") {
+        this.closeWorkspaces();
+        this.openWorkspaceSession(w.host, item.provider.name, item.workspace.id);
+      } else {
+        this.promptCreateWorkspace(w.host, item.provider.name);
+      }
+      return;
+    }
+    if (act === "create") {
+      const target =
+        item.kind !== "local" && item.provider.caps.can_create
+          ? item.provider
+          : remoteProviders(providers).find((p) => p.caps.can_create);
+      if (!target) {
+        this.setFlash("no workspace provider supports creating workspaces", true);
+        return;
+      }
+      this.promptCreateWorkspace(w.host, target.name);
+      return;
+    }
+    if (item.kind !== "attach") {
+      this.setFlash(`select a workspace to ${act}`, true);
+      return;
+    }
+    const { provider, workspace } = item;
+    if (act === "fork") {
+      if (!provider.caps.can_fork) return this.setFlash(`${provider.name} does not support forking`, true);
+      this.promptForkWorkspace(w.host, provider.name, workspace.id);
+    } else if (act === "park") {
+      if (!provider.caps.can_park) return this.setFlash(`${provider.name} does not support parking`, true);
+      if (!isRunningState(workspace.state)) return this.setFlash(`${provider.name}:${workspace.id} is ${workspace.state}`);
+      this.parkWorkspace(w.host, provider.name, workspace.id);
+    } else if (act === "remove") {
+      if (!provider.caps.can_remove) return this.setFlash(`${provider.name} does not support removing`, true);
+      this.removeWorkspace(w.host, provider.name, workspace.id);
+    }
   }
 
   answer(answer: Answer) {
@@ -954,7 +1202,17 @@ export class App {
   runCommand(cmd: string) {
     dispatchCommand(cmd, {
       showHelp: () => { this.help = true; },
+      startNew: () => this.startNew(),
       newSession: () => this.newSession(),
+      openWorkspaces: () => this.openWorkspaces(),
+      refreshWorkspaces: () => {
+        this.refreshWorkspaces();
+        this.setFlash("refreshing workspaces…");
+      },
+      openWorkspace: (provider, id) => this.openWorkspaceSession(this.cur.host, provider, id),
+      createWorkspace: (provider, id) => this.createWorkspace(this.cur.host, provider, id),
+      forkActiveWorkspace: (dst) => this.forkActiveWorkspace(dst),
+      parkActiveWorkspace: () => this.parkActiveWorkspace(),
       pickModel: () => this.pickModel(),
       setModel: (model) => {
         this.cur.model = model;
@@ -1005,6 +1263,12 @@ export class App {
         case "list":
           this.rows = listRows(pane, W);
           return;
+        case "workspaces": {
+          const hostLabel = this.hosts.length > 1 ? (this.hosts[pane.host]?.name ?? null) : null;
+          const curWs = this.cur.host === pane.host ? this.cur.workspace : undefined;
+          this.rows = workspaceRows(pane, this.providers(pane.host), curWs, this.newSessionDir(pane.host), hostLabel, W);
+          return;
+        }
         case "file":
           this.rows = pane.view.rows(W, this.commentedLines(pane.view.file.rel));
           return;

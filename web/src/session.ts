@@ -1,5 +1,5 @@
 import type { Comment } from "./comments.ts";
-import type { AgentEvent, Ask, Message, QueuedTurn, Snapshot, Usage } from "./proto.ts";
+import type { AgentEvent, Ask, Message, QueuedTurn, Snapshot, Usage, WorkspaceRef } from "./proto.ts";
 
 export const COLLAPSED_OUTPUT_LINES = 4;
 export const COLLAPSED_REASONING_LINES = 3;
@@ -78,16 +78,18 @@ export class SessionView {
   id: string;
   cwd: string;
   model: string;
+  workspace?: WorkspaceRef;
 
-  constructor(host: number, id: string, cwd: string, model: string) {
+  constructor(host: number, id: string, cwd: string, model: string, workspace?: WorkspaceRef) {
     this.host = host;
     this.id = id;
     this.cwd = cwd;
     this.model = model;
+    this.workspace = workspace;
   }
 
   static fromSnapshot(host: number, s: Snapshot, hooks: Hooks): SessionView {
-    const v = new SessionView(host, s.session_id, s.cwd, s.model);
+    const v = new SessionView(host, s.session_id, s.cwd, s.model, s.workspace);
     v.loadHistory(s.history);
     for (const ev of s.turn) v.apply(ev, hooks);
     v.running = s.running;

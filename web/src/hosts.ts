@@ -1,10 +1,11 @@
-import { millis, type HostSpec, type Request, type SessionInfo } from "./proto.ts";
+import { millis, type HostSpec, type ProviderSummary, type Request, type SessionInfo, type WorkspaceRef } from "./proto.ts";
 import type { HostRail, LiveSub } from "./rail.ts";
 
 export interface Host extends HostRail {
   spec: HostSpec;
   version: string | null;
   open: Set<string>;
+  providers?: ProviderSummary[];
 }
 
 export class HostStore {
@@ -80,6 +81,23 @@ export class HostStore {
     h.running = new Set(running);
   }
 
+  providers(host: number): ProviderSummary[] {
+    return this.list[host]?.providers ?? [];
+  }
+
+  updateWorkspaces(host: number, providers: ProviderSummary[]): void {
+    const h = this.list[host];
+    if (h) h.providers = providers;
+  }
+
+  findProvider(host: number, name: string): ProviderSummary | undefined {
+    return this.providers(host).find((p) => p.name === name);
+  }
+
+  recordedWorkspace(host: number, id: string): WorkspaceRef | undefined {
+    return this.list[host]?.recorded.find((x) => x.id === id)?.workspace;
+  }
+
   recordedModified(host: number, id: string): number | null {
     const s = this.list[host]?.recorded.find((x) => x.id === id);
     return s ? millis(s.modified) : null;
@@ -112,6 +130,7 @@ export class HostStore {
       running: new Set(),
       live: new Map<string, LiveSub>(),
       filter: spec.dir ?? (spec.local ? localCwd : null),
+      providers: [],
     };
   }
 }
