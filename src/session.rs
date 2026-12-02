@@ -1,17 +1,18 @@
 //! Assembles an agent (provider, tools, subagents, trace) for a new or resumed session.
 
-use std::{path::Path, sync::Arc, time::Duration};
+use std::{collections::BTreeMap, path::Path, sync::Arc, time::Duration};
 
 use anyhow::{Context, Result};
 
 use crate::{
     agent::{Agent, AgentOptions},
-    config::Config,
+    config::{Config, McpServerConfig},
     decision::SystemOne,
     length::LengthRouter,
-    title::Titler,
     llm::Provider,
+    mcp::McpManager,
     prompt,
+    title::Titler,
     tools::{
         self,
         task::Task,
@@ -33,6 +34,57 @@ pub fn build(
     provider: Arc<dyn Provider>,
     start: Start<'_>,
     questions: Option<Arc<tools::ask::Questions>>,
+) -> Result<Agent> {
+    let mcp = connect_mcp_sync(&cfg.mcp_servers);
+    build_inner(cfg, cwd, provider, start, questions, mcp)
+}
+
+pub async fn build_async(
+    cfg: &Config,
+    cwd: &Path,
+    provider: Arc<dyn Provider>,
+    start: Start<'_>,
+    questions: Option<Arc<tools::ask::Questions>>,
+) -> Result<Agent> {
+    let mcp = if cfg.mcp_servers.values().any(|s| !s.disabled) {
+        let manager = McpManager::connect_all(&cfg.mcp_servers).await;
+        (!manager.is_empty()).then(|| Arc::new(manager))
+    } else {
+        None
+    };
+    build_inner(cfg, cwd, provider, start, questions, mcp)
+}
+
+fn connect_mcp_sync(servers: &BTreeMap<String, McpServerConfig>) -> Option<Arc<McpManager>> {
+    if servers.values().all(|s| s.disabled) {
+        return None;
+    }
+    let Ok(handle) = tokio::runtime::Handle::try_current() else {
+        eprintln!("rdsh: skipping MCP servers (no active async runtime)");
+        return None;
+    };
+    if handle.runtime_flavor() != tokio::runtime::RuntimeFlavor::MultiThread {
+        eprintln!("rdsh: skipping MCP servers in sync session::build on single-threaded runtime");
+        return None;
+    }
+    let servers = servers.clone();
+    let manager = tokio::task::block_in_place(|| {
+        std::thread::scope(|s| {
+            s.spawn(move || handle.block_on(McpManager::connect_all(&servers)))
+                .join()
+                .ok()
+        })
+    })?;
+    (!manager.is_empty()).then(|| Arc::new(manager))
+}
+
+fn build_inner(
+    cfg: &Config,
+    cwd: &Path,
+    provider: Arc<dyn Provider>,
+    start: Start<'_>,
+    questions: Option<Arc<tools::ask::Questions>>,
+    mcp: Option<Arc<McpManager>>,
 ) -> Result<Agent> {
     let dir = cfg.sessions_dir();
     let effective_cwd = cfg
@@ -67,6 +119,9 @@ pub fn build(
         let kagi = Kagi::new(key.clone(), cfg.kagi_base_url.clone().unwrap_or_else(|| tools::web::DEFAULT_BASE_URL.into()))?;
         base.add(Arc::new(WebSearch(kagi.clone())));
         base.add(Arc::new(WebFetch(kagi)));
+    }
+    if let Some(manager) = mcp {
+        tools::mcp::register(&mut base, manager);
     }
     let base = Arc::new(base);
     let mut registry = (*base).clone();

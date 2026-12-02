@@ -13,6 +13,7 @@ pub mod http;
 pub mod hub;
 pub mod length;
 pub mod llm;
+pub mod mcp;
 pub mod openai;
 pub mod prompt;
 pub mod providers;

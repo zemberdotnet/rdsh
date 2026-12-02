@@ -4,6 +4,7 @@ pub mod ask;
 pub mod bash;
 pub mod fs;
 pub mod jobs;
+pub mod mcp;
 pub mod search;
 pub mod task;
 pub mod web;

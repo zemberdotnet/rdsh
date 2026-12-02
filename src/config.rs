@@ -5,7 +5,7 @@
 //! Invalid config files fail loudly at startup.
 
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     path::{Path, PathBuf},
 };
 
@@ -53,6 +53,9 @@ pub struct Config {
     /// Remote machines whose hubs the browser UI also attaches to (over SSH).
     pub hosts: Vec<HostConfig>,
     pub workspace: Option<crate::workspace::WorkspaceConfig>,
+    /// MCP servers launched over stdio and exposed as tools (keyed by server name).
+    #[serde(default)]
+    pub mcp_servers: BTreeMap<String, McpServerConfig>,
     pub ssh_program: String,
     pub remote_command: Vec<String>,
     /// `rdsh serve` exits after this long with no clients and no running turns; 0 never exits.
@@ -86,6 +89,31 @@ pub struct Config {
     pub kagi_api_key: Option<String>,
     #[serde(skip)]
     pub kagi_base_url: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum McpMode {
+    #[default]
+    Tools,
+    /// Reserved for future Code Mode execution engine.
+    Code,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct McpServerConfig {
+    pub command: String,
+    #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
+    #[serde(default)]
+    pub disabled: bool,
+    #[serde(default)]
+    pub mode: McpMode,
+    #[serde(default)]
+    pub timeout_secs: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -134,6 +162,7 @@ impl Default for Config {
             session_titles: true,
             hosts: Vec::new(),
             workspace: None,
+            mcp_servers: BTreeMap::new(),
             ssh_program: "ssh".into(),
             remote_command: vec!["rdsh".into(), "connect".into()],
             serve_idle_secs: 1800,
@@ -243,6 +272,17 @@ impl Config {
         if self.bash_timeout_secs == 0 || self.stream_idle_timeout_secs == 0 || self.decision_timeout_ms == 0 {
             bail!("config: timeouts must be at least 1 second");
         }
+        for (name, srv) in &self.mcp_servers {
+            if name.trim().is_empty() {
+                bail!("config: mcp_servers key must not be empty");
+            }
+            if !srv.disabled && srv.command.trim().is_empty() {
+                bail!("config: mcp_servers.{name}.command must not be empty");
+            }
+            if srv.timeout_secs == Some(0) {
+                bail!("config: mcp_servers.{name}.timeout_secs must be at least 1");
+            }
+        }
         Ok(())
     }
 
@@ -282,6 +322,24 @@ impl Config {
             None => "[redacted]",
         });
         let kagi_auth = self.kagi_api_key.as_ref().map(|_| "[redacted (KAGI_API_KEY)]");
+        let mcp_servers: BTreeMap<&str, serde_json::Value> = self
+            .mcp_servers
+            .iter()
+            .map(|(name, srv)| {
+                let env: BTreeMap<&str, &str> = srv.env.keys().map(|k| (k.as_str(), "[redacted]")).collect();
+                (
+                    name.as_str(),
+                    serde_json::json!({
+                        "command": srv.command,
+                        "args": srv.args,
+                        "env": env,
+                        "disabled": srv.disabled,
+                        "mode": srv.mode,
+                        "timeout_secs": srv.timeout_secs,
+                    }),
+                )
+            })
+            .collect();
 
         let view = serde_json::json!({
             "model": self.model,
@@ -302,6 +360,7 @@ impl Config {
             "session_titles": self.session_titles,
             "hosts": self.hosts,
             "workspace": self.workspace,
+            "mcp_servers": mcp_servers,
             "ssh_program": self.ssh_program,
             "remote_command": self.remote_command,
             "serve_idle_secs": self.serve_idle_secs,
@@ -469,5 +528,42 @@ mod tests {
         let parsed_oa: serde_json::Value = serde_json::from_str(&out_oa).expect("valid JSON");
         assert_eq!(parsed_oa["openai"], "[redacted (stored)]");
         assert!(!out_oa.contains(oa_key));
+    }
+
+    #[test]
+    fn mcp_servers_config_deserializes_validates_and_redacts_env() {
+        let raw = r#"{
+            "mcp_servers": {
+                "demo": {
+                    "command": "echo-mcp",
+                    "args": ["--stdio"],
+                    "env": { "API_TOKEN": "super-secret-token-999" },
+                    "mode": "code",
+                    "timeout_secs": 45
+                },
+                "off": {
+                    "command": "",
+                    "disabled": true
+                }
+            }
+        }"#;
+        let cfg: Config = serde_json::from_str(raw).expect("valid mcp config");
+        cfg.validate().expect("disabled empty command is allowed");
+        assert_eq!(cfg.mcp_servers["demo"].mode, McpMode::Code);
+        assert_eq!(cfg.mcp_servers["demo"].timeout_secs, Some(45));
+        assert_eq!(cfg.mcp_servers["off"].mode, McpMode::Tools);
+
+        let redacted = cfg.format_redacted();
+        assert!(!redacted.contains("super-secret-token-999"));
+        let parsed: serde_json::Value = serde_json::from_str(&redacted).unwrap();
+        assert_eq!(parsed["mcp_servers"]["demo"]["env"]["API_TOKEN"], "[redacted]");
+
+        let mut bad = cfg.clone();
+        bad.mcp_servers.get_mut("demo").unwrap().timeout_secs = Some(0);
+        assert!(bad.validate().is_err());
+
+        let mut bad_cmd = cfg;
+        bad_cmd.mcp_servers.get_mut("off").unwrap().disabled = false;
+        assert!(bad_cmd.validate().is_err());
     }
 }
