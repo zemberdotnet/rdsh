@@ -63,16 +63,17 @@ fn highest_sub(dir: &Path, parent: &str) -> usize {
 impl Tool for Task {
     fn guidance(&self) -> Option<&'static str> {
         Some(
-            "Start independent task calls together in one response; they run in parallel. Give each subagent complete instructions, and split parallel write work into disjoint files or directories. Collect every result you need before giving the final answer, then review the combined changes and run the relevant tests.",
+            "Use task only for genuinely self-contained research or strictly disjoint subtasks (separate files or directories with no shared edits). Do not fan out across cross-cutting changes or before core interfaces and contracts are established. Give each subagent complete instructions, then review its changes and run the relevant tests.",
         )
     }
 
     fn spec(&self) -> ToolSpec {
         ToolSpec {
             name: "task".into(),
-            description: "Delegate a self-contained task to a subagent that has the file, shell and search tools \
-                          but not your conversation. Give it complete instructions and say what to report back. \
-                          Several task calls in one response run in parallel. Returns the subagent's final answer."
+            description: "Delegate a self-contained research task or strictly disjoint subtask to a subagent that has \
+                          the file, shell and search tools but not your conversation. Avoid delegating cross-cutting \
+                          edits or work that depends on unsettled interfaces. Give complete instructions and say what \
+                          to report back. Returns the subagent's final answer."
                 .into(),
             parameters: schema(
                 json!({
@@ -152,3 +153,31 @@ impl Tool for Task {
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::llm::ScriptedProvider;
+
+    #[test]
+    fn guidance_and_spec_discourage_blind_fanout() {
+        let task = Task::new(
+            Arc::new(ScriptedProvider::default()),
+            Arc::new(Registry::default()),
+            1,
+            Duration::from_secs(1),
+            1024,
+            None,
+            "parent".into(),
+        );
+        let guidance = task.guidance().expect("task tool should provide guidance");
+        assert!(guidance.contains("self-contained research"));
+        assert!(guidance.contains("strictly disjoint subtasks"));
+        assert!(guidance.contains("Do not fan out across cross-cutting changes"));
+        assert!(!guidance.contains("Start independent task calls together"));
+
+        let spec = task.spec();
+        assert_eq!(spec.name, "task");
+        assert!(spec.description.contains("strictly disjoint subtask"));
+        assert!(!spec.description.contains("Several task calls in one response run in parallel"));
+    }
+}

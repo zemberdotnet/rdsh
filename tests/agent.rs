@@ -250,7 +250,7 @@ fn system_prompt_carries_guidance_only_for_registered_tools() {
     assert!(main.contains("Use read_file — not shell commands like cat, sed, head, or tail"));
     assert!(main.contains("never with sed -i"));
     assert!(main.contains("Check the [exit code N] marker"));
-    assert!(!main.contains("task calls together"), "task is not registered in the base set");
+    assert!(!main.contains("Use task only for genuinely self-contained research"), "task is not registered in the base set");
     let mut with_task = base.clone();
     with_task.add(Arc::new(Task::new(
         Arc::new(ScriptedProvider::default()),
@@ -261,7 +261,7 @@ fn system_prompt_carries_guidance_only_for_registered_tools() {
         None,
         "p".into(),
     )));
-    assert!(rdsh::prompt::main("m", &with_task).contains("task calls together"));
+    assert!(rdsh::prompt::main("m", &with_task).contains("Use task only for genuinely self-contained research"));
 }
 
 #[tokio::test]

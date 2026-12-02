@@ -8,9 +8,6 @@ use std::path::Path;
 
 use crate::{tools::Registry, util::today};
 
-const WORKTREE_GUIDANCE: &str = "When making changes in a Git repository, prefer a dedicated Git worktree \
-    unless instructed otherwise. Reuse a worktree already set aside for the task.";
-
 fn tool_guidance(tools: &Registry) -> String {
     tools.guidance().collect::<Vec<_>>().join("\n\n")
 }
@@ -20,7 +17,6 @@ pub fn main(model: &str, tools: &Registry) -> String {
         "You are rdsh, a coding agent powered by the {model} model, working in the user's terminal.\n\n\
          Verify your work by running the code or tests. Keep answers factual. A user message may be followed \
          by a <response_length> note picked for it; make your final reply that long. Without one, keep it brief.\n\n\
-         {WORKTREE_GUIDANCE}\n\n\
          {guidance}\n\n\
          Refer to code as `path:line` (relative to the working directory) so the user can open it.\n\n\
          The user reviews your work by commenting on quoted parts of the conversation and on diff lines of files. \
@@ -37,7 +33,6 @@ pub fn subagent(model: &str, tools: &Registry) -> String {
          complete, self-contained report: findings, `path:line` references, and anything you changed.\n\n\
          Verify your work by running the code or tests. Be factual and specific; include every detail the \
          main agent needs.\n\n\
-         {WORKTREE_GUIDANCE}\n\n\
          {guidance}",
         guidance = tool_guidance(tools),
     )
@@ -105,5 +100,14 @@ mod diagram_tests {
         h.push(Message::Directive { content: off });
         assert_eq!(diagrams_note(&h, false), None);
         assert!(diagrams_note(&h, true).is_some());
+    }
+
+    #[test]
+    fn prompts_do_not_include_worktree_guidance() {
+        let tools = Registry::default();
+        let main_prompt = main("test-model", &tools);
+        let sub_prompt = subagent("test-model", &tools);
+        assert!(!main_prompt.to_ascii_lowercase().contains("worktree"));
+        assert!(!sub_prompt.to_ascii_lowercase().contains("worktree"));
     }
 }
