@@ -8,6 +8,7 @@ pub mod mcp;
 pub mod search;
 pub mod task;
 pub mod web;
+pub mod workspace;
 
 use std::{
     path::{Path, PathBuf},
@@ -215,6 +216,18 @@ pub fn summarize(name: &str, arguments: &str) -> String {
         "web_search" => get("query"),
         "web_fetch" => args.get("urls").and_then(Value::as_array).map_or_else(|| get("url"), |a| a.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(" ")),
         "job_output" | "job_kill" => args.get("id").map(|id| format!("job {id}")).unwrap_or_default(),
+        "workspace" => {
+            let action = get("action");
+            let provider = get("provider");
+            let id = get("id");
+            if provider.is_empty() {
+                action
+            } else if id.is_empty() {
+                format!("{action} {provider}")
+            } else {
+                format!("{action} {provider}/{id}")
+            }
+        }
         _ => arguments.to_owned(),
     };
     clip_summary(&s)

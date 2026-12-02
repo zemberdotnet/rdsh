@@ -8,7 +8,17 @@ export const EFFORTS: Effort[] = ["off", "low", "high", "max"];
 export interface SystemTime { secs_since_epoch: number; nanos_since_epoch: number; }
 export const millis = (t: SystemTime) => t.secs_since_epoch * 1000 + Math.floor(t.nanos_since_epoch / 1e6);
 
-export type SessionInfo = { id: string, path: string, modified: SystemTime, parent: string | null, cwd: string, 
+export type WorkspaceRef = { provider: string, id: string, cwd?: string, };
+
+export type ProviderCaps = { can_list: boolean, can_create: boolean, can_fork: boolean, can_park: boolean, can_remove: boolean, };
+
+export type WorkspaceInfo = { provider: string, id: string, state: string, parent?: string, detail?: string, };
+
+export type ProviderSummary = { name: string, kind: string, caps: ProviderCaps, default_cwd?: string, workspaces: Array<WorkspaceInfo>, error?: string, };
+
+export type CreateWorkspace = { id: string, options?: Record<string, string>, };
+
+export type SessionInfo = { id: string, path: string, modified: SystemTime, parent: string | null, cwd: string, workspace?: WorkspaceRef, 
 /**
  * Whether the user has sent something. A trace with only `session_start` is not a session.
  */
@@ -41,11 +51,11 @@ export type AgentEvent = { "type": "turn_started", "data": { text: string, } } |
 
 export type QueuedTurn = { id: number, text: string, };
 
-export type Snapshot = { session_id: string, model: string, cwd: string, history: Array<Message>, turn: Array<AgentEvent>, running: boolean, usage: Usage, queued?: Array<QueuedTurn>, };
+export type Snapshot = { session_id: string, model: string, cwd: string, workspace?: WorkspaceRef, history: Array<Message>, turn: Array<AgentEvent>, running: boolean, usage: Usage, queued?: Array<QueuedTurn>, };
 
-export type Notice = { "type": "hello", version: string, build_id?: string, } | { "type": "sessions", recorded: Array<SessionInfo>, open: Array<string>, running: Array<string>, } | { "type": "opened", snapshot: Snapshot, } | { "type": "queue", session_id: string, queued: Array<QueuedTurn>, } | { "type": "queue_edited", session_id: string, turn_id: number, updated: boolean, } | { "type": "event", session_id: string, event: AgentEvent, } | { "type": "trace", session_id: string, cwd: string, history: Array<Message>, } | { "type": "file", file: FileDiff, } | { "type": "path_completions", request_id: number, paths: Array<string>, } | { "type": "resolved_paths", request_id: number, cwd: string, found: Array<[string, string]>, } | { "type": "changed_files", cwd: string, files: Array<[string, string]>, } | { "type": "restarting" } | { "type": "error", session_id: string | null, message: string, };
+export type Notice = { "type": "hello", version: string, build_id?: string, } | { "type": "sessions", recorded: Array<SessionInfo>, open: Array<string>, running: Array<string>, } | { "type": "workspaces", providers: Array<ProviderSummary>, } | { "type": "opened", snapshot: Snapshot, } | { "type": "queue", session_id: string, queued: Array<QueuedTurn>, } | { "type": "queue_edited", session_id: string, turn_id: number, updated: boolean, } | { "type": "event", session_id: string, event: AgentEvent, } | { "type": "trace", session_id: string, cwd: string, history: Array<Message>, } | { "type": "file", file: FileDiff, } | { "type": "path_completions", request_id: number, paths: Array<string>, } | { "type": "resolved_paths", request_id: number, cwd: string, found: Array<[string, string]>, } | { "type": "changed_files", cwd: string, files: Array<[string, string]>, } | { "type": "restarting" } | { "type": "error", session_id: string | null, message: string, };
 
-export type Request = { "type": "list" } | { "type": "new", cwd?: string | null, } | { "type": "open", session_id: string, } | { "type": "send", session_id: string, text: string, effort: Effort, model?: string, 
+export type Request = { "type": "list" } | { "type": "new", cwd?: string | null, workspace?: WorkspaceRef, } | { "type": "list_workspaces" } | { "type": "create_workspace", provider: string, id: string, options?: Record<string, string>, } | { "type": "fork_workspace", provider: string, src: string, dst: string, } | { "type": "park_workspace", provider: string, id: string, } | { "type": "remove_workspace", provider: string, id: string, } | { "type": "open", session_id: string, } | { "type": "send", session_id: string, text: string, effort: Effort, model?: string, 
 /**
  * The client draws ```d3 blocks as diagrams (the browser); the agent is told so.
  */

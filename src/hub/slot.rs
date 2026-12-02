@@ -13,6 +13,7 @@ use crate::{
     agent::{Agent, AgentEvent, EventSink},
     llm::{Effort, Message, Usage},
     tools::jobs::Jobs,
+    workspace::WorkspaceRef,
 };
 
 use super::{
@@ -34,6 +35,7 @@ pub(super) struct Slot {
     pub cancel: Option<CancellationToken>,
     pub model: String,
     pub cwd: PathBuf,
+    pub workspace: Option<WorkspaceRef>,
     /// History as of the start of the current turn (or the end of the last one), stored as
     /// shared `Arc<Message>` entries so `turn_boundary` and `Snapshot` avoid deep-cloning
     /// prior messages.
@@ -59,6 +61,7 @@ impl Slot {
             session_id: session_id.to_owned(),
             model: self.model.clone(),
             cwd: self.cwd.display().to_string(),
+            workspace: self.workspace.clone(),
             history: self.history.clone(),
             turn: self.turn.clone(),
             running: self.running,
@@ -176,6 +179,7 @@ impl Hub {
         let id = agent.session_id().unwrap_or("unsaved").to_owned();
         let has_input = has_user_input(agent.history());
         let initial_title = history_title(agent.history());
+        let workspace = agent.workspace_ref().cloned();
         let (wake_tx, mut wake_rx) = mpsc::unbounded_channel::<()>();
         let trace_path = self.inner.sessions_dir.as_ref().map(|d| d.join(format!("{id}.jsonl")));
         {
@@ -190,6 +194,7 @@ impl Hub {
                 cancel: None,
                 model: agent.model().to_owned(),
                 cwd: agent.cwd().to_owned(),
+                workspace: workspace.clone(),
                 history: agent.history().iter().cloned().map(Arc::new).collect(),
                 turn: Vec::new(),
                 running: false,
@@ -200,7 +205,14 @@ impl Hub {
                 title_hint: initial_title.clone(),
             });
             if let Some(path) = trace_path {
-                st.index.register(&id, path, agent.cwd(), has_input, initial_title.as_deref());
+                st.index.register(
+                    &id,
+                    path,
+                    agent.cwd(),
+                    workspace.as_ref(),
+                    has_input,
+                    initial_title.as_deref(),
+                );
             }
         }
         let hub = self.clone();

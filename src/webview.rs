@@ -658,6 +658,7 @@ async fn link_host(i: usize, spec: HostSpec, connector: Connector, links: Links,
 
     loop {
         let _ = tx.send(Request::List);
+        let _ = tx.send(Request::ListWorkspaces);
         if let Some(slot) = lock_links(&links).get_mut(i) {
             *slot = Some(tx.clone());
         }
@@ -1058,6 +1059,11 @@ mod tests {
             "export const EFFORTS: Effort[] = [\"off\", \"low\", \"high\", \"max\"];".to_owned(),
             "export interface SystemTime { secs_since_epoch: number; nanos_since_epoch: number; }\n\
              export const millis = (t: SystemTime) => t.secs_since_epoch * 1000 + Math.floor(t.nanos_since_epoch / 1e6);".to_owned(),
+            export(crate::workspace::WorkspaceRef::decl(&cfg)),
+            export(crate::workspace::ProviderCaps::decl(&cfg)),
+            export(crate::workspace::WorkspaceInfo::decl(&cfg)),
+            export(crate::workspace::ProviderSummary::decl(&cfg)),
+            export(crate::workspace::CreateWorkspace::decl(&cfg)),
             export(crate::trace::SessionInfo::decl(&cfg)),
             export(crate::llm::ToolCall::decl(&cfg)),
             export(crate::llm::Message::decl(&cfg)),

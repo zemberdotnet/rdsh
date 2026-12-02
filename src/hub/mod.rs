@@ -32,6 +32,7 @@ pub use proto::{Notice, QueuedTurn, Request, Snapshot};
 use crate::{
     agent::{Agent, AgentEvent},
     trace,
+    workspace::{CreateWorkspace, WorkspaceRef, WorkspaceRegistry},
 };
 
 use self::{index::SessionIndex, slot::Slot};
@@ -40,8 +41,8 @@ use self::{index::SessionIndex, slot::Slot};
 pub const NOTICE_CHANNEL_CAPACITY: usize = 512;
 
 pub enum OpenKind {
-    /// In this directory, or the factory's default when `None`.
-    New(Option<PathBuf>),
+    /// Start a new session in `cwd` (or factory default) and optional `workspace`.
+    New { cwd: Option<PathBuf>, workspace: Option<WorkspaceRef> },
     /// An exact session id.
     Resume(String),
 }
@@ -57,6 +58,7 @@ pub struct Hub {
 struct Inner {
     factory: Factory,
     sessions_dir: Option<PathBuf>,
+    workspaces: Arc<WorkspaceRegistry>,
     state: Mutex<State>,
     /// Set by `Request::Restart` or binary watcher; the listener stops accepting clients and exits.
     restart: AtomicBool,
@@ -150,6 +152,14 @@ impl Drop for Inner {
 impl Hub {
     /// `sessions_dir` is where traces live; `None` disables listing and `ReadTrace`.
     pub fn new(factory: Factory, sessions_dir: Option<PathBuf>) -> Self {
+        Self::with_workspaces(factory, sessions_dir, Arc::new(WorkspaceRegistry::new()))
+    }
+
+    pub fn with_workspaces(
+        factory: Factory,
+        sessions_dir: Option<PathBuf>,
+        workspaces: Arc<WorkspaceRegistry>,
+    ) -> Self {
         // Sweep traces left by sessions the user never typed into (crashed or killed hubs).
         if let Some(dir) = &sessions_dir {
             trace::prune_empty_sessions(dir);
@@ -159,6 +169,7 @@ impl Hub {
             inner: Arc::new(Inner {
                 factory,
                 sessions_dir,
+                workspaces,
                 state: Mutex::new(State::new(index)),
                 restart: AtomicBool::new(false),
                 state_changed: Notify::new(),
@@ -287,14 +298,53 @@ impl Hub {
     fn handle(&self, client: u64, req: Request) {
         match req {
             Request::List => self.list_async(client),
-            Request::New { cwd } => match (self.inner.factory)(OpenKind::New(cwd.map(PathBuf::from))) {
-                Ok(agent) => {
-                    let id = self.spawn(agent);
-                    self.subscribe(client, &id);
-                    self.broadcast_sessions();
+            Request::New { cwd, workspace } => {
+                match (self.inner.factory)(OpenKind::New { cwd: cwd.map(PathBuf::from), workspace }) {
+                    Ok(agent) => {
+                        let id = self.spawn(agent);
+                        self.subscribe(client, &id);
+                        self.broadcast_sessions();
+                    }
+                    Err(e) => self.error(client, None, format!("could not start a session: {e:#}")),
                 }
-                Err(e) => self.error(client, None, format!("could not start a session: {e:#}")),
-            },
+            }
+            Request::ListWorkspaces => self.list_workspaces_async(client),
+            Request::CreateWorkspace { provider, id, options } => {
+                let hub = self.clone();
+                tokio::spawn(async move {
+                    match hub.inner.workspaces.create(&provider, CreateWorkspace { id, options }).await {
+                        Ok(_) => hub.broadcast_workspaces().await,
+                        Err(message) => hub.error(client, None, message),
+                    }
+                });
+            }
+            Request::ForkWorkspace { provider, src, dst } => {
+                let hub = self.clone();
+                tokio::spawn(async move {
+                    match hub.inner.workspaces.fork(&provider, &src, &dst).await {
+                        Ok(_) => hub.broadcast_workspaces().await,
+                        Err(message) => hub.error(client, None, message),
+                    }
+                });
+            }
+            Request::ParkWorkspace { provider, id } => {
+                let hub = self.clone();
+                tokio::spawn(async move {
+                    match hub.inner.workspaces.park(&provider, &id).await {
+                        Ok(()) => hub.broadcast_workspaces().await,
+                        Err(message) => hub.error(client, None, message),
+                    }
+                });
+            }
+            Request::RemoveWorkspace { provider, id } => {
+                let hub = self.clone();
+                tokio::spawn(async move {
+                    match hub.inner.workspaces.remove(&provider, &id).await {
+                        Ok(()) => hub.broadcast_workspaces().await,
+                        Err(message) => hub.error(client, None, message),
+                    }
+                });
+            }
             Request::Open { session_id } => self.open_async(client, session_id),
             Request::Send { session_id, text, effort, model, diagrams } => {
                 match self.enqueue(&session_id, text, effort, model, diagrams) {
@@ -513,6 +563,23 @@ impl Hub {
         let n = st.sessions_notice();
         for c in &st.clients {
             c.send(n.clone());
+        }
+    }
+
+    fn list_workspaces_async(&self, client: u64) {
+        let hub = self.clone();
+        tokio::spawn(async move {
+            let providers = hub.inner.workspaces.list_all().await;
+            hub.notify(client, Notice::Workspaces { providers });
+        });
+    }
+
+    async fn broadcast_workspaces(&self) {
+        let providers = self.inner.workspaces.list_all().await;
+        let notice = Notice::Workspaces { providers };
+        let st = self.state();
+        for c in &st.clients {
+            c.send(notice.clone());
         }
     }
 }

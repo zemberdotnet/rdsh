@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     llm::{Effort, Message, Usage},
     util::now_ms,
+    workspace::{WorkspaceCheckpoint, WorkspaceRef},
 };
 
 pub const TRACE_FORMAT: u32 = 3;
@@ -30,6 +31,8 @@ pub enum TraceEvent {
         cwd: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         parent: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        workspace: Option<WorkspaceRef>,
         format: u32,
     },
     Message {
@@ -47,10 +50,8 @@ pub enum TraceEvent {
     },
     /// A durable workspace snapshot landed in object storage (format 3).
     WorkspaceCheckpoint {
-        branch: String,
-        snapshot_id: String,
-        tier: String,
-        worker: String,
+        #[serde(flatten)]
+        checkpoint: WorkspaceCheckpoint,
     },
     Usage {
         usage: Usage,
@@ -75,7 +76,14 @@ pub struct Trace {
 }
 
 impl Trace {
-    pub fn create(dir: &Path, session_id: &str, model: &str, cwd: &Path, parent: Option<&str>) -> Result<Self> {
+    pub fn create(
+        dir: &Path,
+        session_id: &str,
+        model: &str,
+        cwd: &Path,
+        parent: Option<&str>,
+        workspace: Option<&WorkspaceRef>,
+    ) -> Result<Self> {
         std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
         let path = dir.join(format!("{session_id}.jsonl"));
         let file = File::options()
@@ -89,6 +97,7 @@ impl Trace {
             model: model.to_owned(),
             cwd: cwd.display().to_string(),
             parent: parent.map(str::to_owned),
+            workspace: workspace.cloned(),
             format: TRACE_FORMAT,
         })?;
         Ok(t)
@@ -113,9 +122,10 @@ pub struct Loaded {
     pub session_id: String,
     pub model: String,
     pub turn_model: Option<String>,
-    pub last_checkpoint: Option<crate::workspace::WorkspaceCheckpoint>,
+    pub last_checkpoint: Option<WorkspaceCheckpoint>,
     pub cwd: String,
     pub parent: Option<String>,
+    pub workspace: Option<WorkspaceRef>,
     pub messages: Vec<Message>,
     pub records: Vec<Record>,
 }
@@ -136,8 +146,10 @@ pub fn load(path: &Path) -> Result<Loaded> {
             Err(e) => bail!("{}:{}: invalid trace record: {e}", path.display(), i + 1),
         }
     }
-    let Some(Record { event: TraceEvent::SessionStart { session_id, model, cwd, parent, format }, .. }) =
-        records.first().cloned()
+    let Some(Record {
+        event: TraceEvent::SessionStart { session_id, model, cwd, parent, workspace, format },
+        ..
+    }) = records.first().cloned()
     else {
         bail!("{}: trace does not start with session_start", path.display());
     };
@@ -156,17 +168,20 @@ pub fn load(path: &Path) -> Result<Loaded> {
         _ => None,
     });
     let last_checkpoint = records.iter().rev().find_map(|r| match &r.event {
-        TraceEvent::WorkspaceCheckpoint { branch, snapshot_id, tier, worker } => {
-            Some(crate::workspace::WorkspaceCheckpoint {
-                branch: branch.clone(),
-                snapshot_id: snapshot_id.clone(),
-                tier: tier.clone(),
-                worker: worker.clone(),
-            })
-        }
+        TraceEvent::WorkspaceCheckpoint { checkpoint } => Some(checkpoint.clone()),
         _ => None,
     });
-    Ok(Loaded { session_id, model, turn_model, last_checkpoint, cwd, parent, messages, records })
+    Ok(Loaded {
+        session_id,
+        model,
+        turn_model,
+        last_checkpoint,
+        cwd,
+        parent,
+        workspace,
+        messages,
+        records,
+    })
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -178,6 +193,9 @@ pub struct SessionInfo {
     pub modified: SystemTime,
     pub parent: Option<String>,
     pub cwd: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub workspace: Option<WorkspaceRef>,
     /// Whether the user has sent something. A trace with only `session_start` is not a session.
     #[serde(default)]
     pub has_input: bool,
@@ -192,6 +210,7 @@ struct Head {
     started: bool,
     parent: Option<String>,
     cwd: String,
+    workspace: Option<WorkspaceRef>,
     title: String,
     has_input: bool,
 }
@@ -200,13 +219,21 @@ struct Head {
 /// tell an empty session from a used one.
 fn head(path: &Path) -> Option<Head> {
     let file = File::open(path).ok()?;
-    let mut h = Head { started: false, parent: None, cwd: String::new(), title: String::new(), has_input: false };
+    let mut h = Head {
+        started: false,
+        parent: None,
+        cwd: String::new(),
+        workspace: None,
+        title: String::new(),
+        has_input: false,
+    };
     for line in BufReader::new(file).lines().take(8).map_while(Result::ok) {
         match serde_json::from_str::<Record>(&line).map(|r| r.event) {
-            Ok(TraceEvent::SessionStart { parent: p, cwd: c, .. }) => {
+            Ok(TraceEvent::SessionStart { parent: p, cwd: c, workspace: w, .. }) => {
                 h.started = true;
                 h.parent = p;
                 h.cwd = c;
+                h.workspace = w;
             }
             Ok(TraceEvent::Message { message: Message::User { content } }) => {
                 h.title = content.lines().find(|l| !l.trim().is_empty()).unwrap_or("").chars().take(80).collect();
@@ -236,6 +263,7 @@ pub fn list_sessions(dir: &Path) -> Vec<SessionInfo> {
                 modified,
                 parent: head.parent,
                 cwd: head.cwd,
+                workspace: head.workspace,
                 has_input: head.has_input,
                 slug,
                 title: head.title,
@@ -296,7 +324,7 @@ mod tests {
     #[test]
     fn the_latest_turn_names_the_model_to_resume_with() {
         let dir = tempfile::tempdir().unwrap();
-        let mut t = Trace::create(dir.path(), "s1", "m", Path::new("/w"), None).unwrap();
+        let mut t = Trace::create(dir.path(), "s1", "m", Path::new("/w"), None, None).unwrap();
         assert_eq!(load(&t.path).unwrap().turn_model, None);
         for m in ["m", "pro"] {
             t.record(TraceEvent::Turn { model: m.into(), effort: Effort::High }).unwrap();
@@ -308,7 +336,8 @@ mod tests {
     #[test]
     fn roundtrip_and_torn_tail() {
         let dir = tempfile::tempdir().unwrap();
-        let mut t = Trace::create(dir.path(), "s1", "m", Path::new("/w"), None).unwrap();
+        let ws = WorkspaceRef { provider: "cloud".into(), id: "ws-1".into(), cwd: Some("/work".into()) };
+        let mut t = Trace::create(dir.path(), "s1", "m", Path::new("/work"), None, Some(&ws)).unwrap();
         t.record(TraceEvent::Message { message: Message::user("hello") }).unwrap();
         t.record(TraceEvent::Usage { usage: Usage { prompt_tokens: 1, completion_tokens: 2, cached_tokens: 0 } })
             .unwrap();
@@ -317,18 +346,20 @@ mod tests {
         f.write_all(b"{\"ts\":1,\"type\":\"mess").unwrap();
         let l = load(&dir.path().join("s1.jsonl")).unwrap();
         assert_eq!(l.session_id, "s1");
+        assert_eq!(l.workspace, Some(ws.clone()));
         assert_eq!(l.messages, vec![Message::user("hello")]);
         assert_eq!(l.records.len(), 3);
         let s = list_sessions(dir.path());
         assert_eq!(s[0].title, "hello");
+        assert_eq!(s[0].workspace, Some(ws));
         assert_eq!(find_session(dir.path(), "last").unwrap(), dir.path().join("s1.jsonl"));
     }
 
     #[test]
     fn empty_traces_are_flagged_and_pruned() {
         let dir = tempfile::tempdir().unwrap();
-        let empty = Trace::create(dir.path(), "empty", "m", Path::new("/w"), None).unwrap();
-        let mut used = Trace::create(dir.path(), "used", "m", Path::new("/w"), None).unwrap();
+        let empty = Trace::create(dir.path(), "empty", "m", Path::new("/w"), None, None).unwrap();
+        let mut used = Trace::create(dir.path(), "used", "m", Path::new("/w"), None, None).unwrap();
         used.record(TraceEvent::Message { message: Message::user("do work") }).unwrap();
         std::fs::write(crate::title::path_for(&empty.path), "stale\n").unwrap();
         drop(used);

@@ -37,9 +37,9 @@ fn hub(provider: Arc<dyn Provider>, dir: PathBuf, builds: Arc<AtomicUsize>) -> H
         builds.fetch_add(1, Ordering::SeqCst);
         let p = provider.clone();
         Ok(match kind {
-            OpenKind::New(_) => {
+            OpenKind::New { .. } => {
                 let id = format!("s{}", n.fetch_add(1, Ordering::SeqCst) + 1);
-                Agent::new(options(p, &d, trace::Trace::create(&d, &id, "scripted", &d, None)?))
+                Agent::new(options(p, &d, trace::Trace::create(&d, &id, "scripted", &d, None, None)?))
             }
             OpenKind::Resume(id) => {
                 let path = trace::find_session(&d, &id)?;
@@ -93,7 +93,7 @@ async fn two_clients_see_the_same_session_and_a_late_joiner_misses_nothing() {
     let (a_tx, mut a_rx) = hub.connect();
     let (b_tx, mut b_rx) = hub.connect();
 
-    a_tx.send(Request::New { cwd: None }).unwrap();
+    a_tx.send(Request::New { cwd: None, workspace: None }).unwrap();
     let Notice::Opened { snapshot } = next_non_list(&mut a_rx).await else { panic!() };
     let id = snapshot.session_id.clone();
     assert_eq!(id, "s1");
@@ -131,7 +131,7 @@ async fn untouched_sessions_stay_out_of_the_rail_until_the_first_message() {
     let hub = hub(provider, dir.path().to_path_buf(), Arc::new(AtomicUsize::new(0)));
     let (tx, mut rx) = hub.connect();
 
-    tx.send(Request::New { cwd: None }).unwrap();
+    tx.send(Request::New { cwd: None, workspace: None }).unwrap();
     let Notice::Opened { snapshot } = next_non_list(&mut rx).await else { panic!() };
     let id = snapshot.session_id;
     let Notice::Sessions { recorded, open, .. } = next(&mut rx).await else { panic!() };
@@ -163,7 +163,7 @@ fn a_hub_shutdown_prunes_sessions_that_were_never_typed_into() {
     let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().unwrap();
     let path = rt.block_on(async {
         let (tx, mut rx) = hub(provider, d.clone(), builds).connect();
-        tx.send(Request::New { cwd: None }).unwrap();
+        tx.send(Request::New { cwd: None, workspace: None }).unwrap();
         let Notice::Opened { snapshot } = next_non_list(&mut rx).await else { panic!() };
         let path = d.join(format!("{}.jsonl", snapshot.session_id));
         assert!(path.exists());
@@ -185,7 +185,7 @@ async fn sessions_keep_running_without_viewers_and_resume_on_open() {
     let builds = Arc::new(AtomicUsize::new(0));
     let hub1 = hub(provider.clone(), dir.path().to_path_buf(), builds.clone());
     let (tx, mut rx) = hub1.connect();
-    tx.send(Request::New { cwd: None }).unwrap();
+    tx.send(Request::New { cwd: None, workspace: None }).unwrap();
     let Notice::Opened { snapshot } = next_non_list(&mut rx).await else { panic!() };
     let id = snapshot.session_id;
     tx.send(Request::Close { session_id: id.clone() }).unwrap();
@@ -227,7 +227,7 @@ async fn a_model_picked_for_a_turn_sticks_and_is_traced() {
     ]));
     let hub = hub(provider.clone(), dir.path().to_path_buf(), Arc::new(AtomicUsize::new(0)));
     let (tx, mut rx) = hub.connect();
-    tx.send(Request::New { cwd: None }).unwrap();
+    tx.send(Request::New { cwd: None, workspace: None }).unwrap();
     let Notice::Opened { snapshot } = next_non_list(&mut rx).await else { panic!() };
     let id = snapshot.session_id;
     assert_eq!(snapshot.model, "scripted");
@@ -264,7 +264,7 @@ async fn cancel_read_trace_and_errors() {
     let provider = Arc::new(ScriptedProvider::new([Message::assistant("slow", vec![])]).with_delay(Duration::from_secs(30)));
     let hub = hub(provider, dir.path().to_path_buf(), Arc::new(AtomicUsize::new(0)));
     let (tx, mut rx) = hub.connect();
-    tx.send(Request::New { cwd: None }).unwrap();
+    tx.send(Request::New { cwd: None, workspace: None }).unwrap();
     let Notice::Opened { snapshot } = next_non_list(&mut rx).await else { panic!() };
     let id = snapshot.session_id;
     tx.send(Request::Send { session_id: id.clone(), text: "x".into(), effort: Effort::High, model: None, diagrams: false }).unwrap();
@@ -352,7 +352,7 @@ async fn a_job_finishing_while_idle_starts_a_turn_and_keeps_the_hub_busy() {
     let d = dir.path().to_path_buf();
     let p: Arc<dyn Provider> = provider.clone();
     let factory: Factory = Arc::new(move |_| {
-        let mut opts = options(p.clone(), &d, trace::Trace::create(&d, "s1", "scripted", &d, None)?);
+        let mut opts = options(p.clone(), &d, trace::Trace::create(&d, "s1", "scripted", &d, None, None)?);
         let jobs = tools::jobs::Jobs::new(d.join("jobs"));
         let mut reg = tools::builtin();
         reg.add(Arc::new(tools::bash::Bash::with_jobs(jobs.clone())));
@@ -363,7 +363,7 @@ async fn a_job_finishing_while_idle_starts_a_turn_and_keeps_the_hub_busy() {
     });
     let hub = Hub::new(factory, Some(dir.path().to_path_buf()));
     let (tx, mut rx) = hub.connect();
-    tx.send(Request::New { cwd: None }).unwrap();
+    tx.send(Request::New { cwd: None, workspace: None }).unwrap();
     let Notice::Opened { snapshot } = next_non_list(&mut rx).await else { panic!() };
     tx.send(Request::Send { session_id: snapshot.session_id, text: "build".into(), effort: Effort::Low, model: None, diagrams: false }).unwrap();
     turn_events(&mut rx).await;
@@ -403,7 +403,7 @@ async fn ask_waits_for_a_client_and_the_first_answer_wins() {
     let d = dir.path().to_path_buf();
     let p = provider.clone();
     let factory: Factory = Arc::new(move |_| {
-        let mut opts = options(p.clone(), &d, trace::Trace::create(&d, "s1", "scripted", &d, None)?);
+        let mut opts = options(p.clone(), &d, trace::Trace::create(&d, "s1", "scripted", &d, None, None)?);
         let questions = Arc::new(Questions::default());
         let mut tools = tools::builtin();
         tools.add(Arc::new(AskTool::new(questions.clone())));
@@ -415,7 +415,7 @@ async fn ask_waits_for_a_client_and_the_first_answer_wins() {
     let hub = Hub::new(factory, Some(dir.path().to_path_buf()));
     let (a, mut a_rx) = hub.connect();
     let (b, mut b_rx) = hub.connect();
-    a.send(Request::New { cwd: None }).unwrap();
+    a.send(Request::New { cwd: None, workspace: None }).unwrap();
     let Notice::Opened { snapshot } = next_non_list(&mut a_rx).await else { panic!("opened") };
     let id = snapshot.session_id;
     b.send(Request::Open { session_id: id.clone() }).unwrap();
@@ -493,7 +493,7 @@ async fn clients_share_queue_edits_and_pending_turns_drain_in_order() {
     let (a, mut a_rx) = hub.connect();
     assert!(matches!(next(&mut a_rx).await, Notice::Hello { .. }));
     a.send(Request::WatchQueue).unwrap();
-    a.send(Request::New { cwd: None }).unwrap();
+    a.send(Request::New { cwd: None, workspace: None }).unwrap();
     let Notice::Opened { snapshot } = next_non_list(&mut a_rx).await else { panic!("opened") };
     assert!(snapshot.queued.is_empty());
     let id = snapshot.session_id;
@@ -615,7 +615,7 @@ async fn queued_turn_ids_increase_across_sessions() {
 
     let mut ids = Vec::new();
     for session_id in ["s1", "s2"] {
-        tx.send(Request::New { cwd: None }).unwrap();
+        tx.send(Request::New { cwd: None, workspace: None }).unwrap();
         let Notice::Opened { snapshot } = next_non_list(&mut rx).await else { panic!("opened") };
         assert_eq!(snapshot.session_id, session_id);
         tx.send(Request::Send { session_id: session_id.into(), text: "hi".into(), effort: Effort::High, model: None, diagrams: false }).unwrap();
@@ -633,7 +633,7 @@ async fn a_draining_hub_refuses_new_turns() {
     let provider = Arc::new(ScriptedProvider::new([Message::assistant("never", vec![])]));
     let hub = hub(provider.clone(), dir.path().to_path_buf(), Arc::new(AtomicUsize::new(0)));
     let (tx, mut rx) = hub.connect();
-    tx.send(Request::New { cwd: None }).unwrap();
+    tx.send(Request::New { cwd: None, workspace: None }).unwrap();
     let Notice::Opened { snapshot } = next_non_list(&mut rx).await else { panic!() };
     tx.send(Request::Restart).unwrap();
     assert!(matches!(next_non_list(&mut rx).await, Notice::Restarting));
@@ -652,7 +652,7 @@ async fn running_the_queue_now_merges_it_and_interrupts_the_turn() {
     let provider = Arc::new(ScriptedProvider::new([slow, Message::assistant("merged", vec![])]).with_delay(Duration::from_millis(300)));
     let hub = hub(provider.clone(), dir.path().to_path_buf(), Arc::new(AtomicUsize::new(0)));
     let (tx, mut rx) = hub.connect();
-    tx.send(Request::New { cwd: None }).unwrap();
+    tx.send(Request::New { cwd: None, workspace: None }).unwrap();
     let Notice::Opened { snapshot } = next_non_list(&mut rx).await else { panic!() };
     let id = snapshot.session_id;
     let send = |text: &str| Request::Send { session_id: id.clone(), text: text.into(), effort: Effort::High, model: None, diagrams: false };
@@ -687,7 +687,7 @@ async fn only_paths_that_are_files_on_the_host_resolve() {
 #[tokio::test]
 async fn concurrent_open_deduplicates_in_flight_resume() {
     let dir = tempfile::tempdir().unwrap();
-    let mut t = trace::Trace::create(dir.path(), "s1", "scripted", dir.path(), None).unwrap();
+    let mut t = trace::Trace::create(dir.path(), "s1", "scripted", dir.path(), None, None).unwrap();
     t.record(trace::TraceEvent::Message { message: Message::user("hello") }).unwrap();
     drop(t);
 
@@ -705,7 +705,7 @@ async fn concurrent_open_deduplicates_in_flight_resume() {
                 let loaded = trace::load(&path)?;
                 Ok(Agent::resume(options(provider.clone(), &d, trace::Trace::open_append(&path, &id)?), loaded.messages))
             }
-            OpenKind::New(_) => unreachable!(),
+            OpenKind::New { .. } => unreachable!(),
         }
     });
     let hub = Hub::new(factory, Some(dir.path().to_path_buf()));
@@ -732,7 +732,7 @@ async fn turn_boundaries_share_history_arcs_and_index_updates_without_disk_resca
     let hub = hub(provider, dir.path().to_path_buf(), Arc::new(AtomicUsize::new(0)));
     let (tx, mut rx) = hub.connect();
 
-    tx.send(Request::New { cwd: None }).unwrap();
+    tx.send(Request::New { cwd: None, workspace: None }).unwrap();
     let Notice::Opened { snapshot: s0 } = next_non_list(&mut rx).await else { panic!() };
     let id = s0.session_id.clone();
 
@@ -743,7 +743,7 @@ async fn turn_boundaries_share_history_arcs_and_index_updates_without_disk_resca
     let Notice::Opened { snapshot: s1 } = next_non_list(&mut rx).await else { panic!() };
     assert!(s1.history.len() >= 3);
 
-    let mut external = trace::Trace::create(dir.path(), "external-session", "scripted", dir.path(), None).unwrap();
+    let mut external = trace::Trace::create(dir.path(), "external-session", "scripted", dir.path(), None, None).unwrap();
     external.record(trace::TraceEvent::Message { message: Message::user("from outside") }).unwrap();
     drop(external);
 
@@ -773,4 +773,218 @@ async fn turn_boundaries_share_history_arcs_and_index_updates_without_disk_resca
     tx.send(Request::List).unwrap();
     let Notice::Sessions { recorded, .. } = next(&mut rx).await else { panic!() };
     assert!(recorded.iter().any(|r| r.id == "external-session" && r.title == "from outside"));
+}
+
+#[tokio::test]
+async fn unified_hub_runs_local_and_remote_sessions_and_handles_workspace_requests() {
+    use std::collections::{BTreeMap, HashMap};
+    use std::sync::Mutex;
+    use rdsh::{
+        config::Config,
+        llm::ToolCall,
+        session::{self, Start},
+        workspace::{
+            BoxFuture, CreateWorkspace, ProviderCaps, Workspace, WorkspaceCheckpoint,
+            WorkspaceInfo, WorkspaceProvider, WorkspaceRef, WorkspaceRegistry,
+        },
+    };
+
+    struct MemWs {
+        tag: String,
+    }
+
+    impl Workspace for MemWs {
+        fn is_remote(&self) -> bool {
+            true
+        }
+        fn platform(&self) -> &'static str {
+            "linux"
+        }
+        fn default_cwd(&self) -> Option<&Path> {
+            Some(Path::new("/remote/work"))
+        }
+        fn read_file<'a>(
+            &'a self,
+            _cwd: &'a Path,
+            path: &'a str,
+            _offset: Option<u64>,
+            _limit: Option<u64>,
+        ) -> BoxFuture<'a, Result<String, String>> {
+            let body = format!("remote({}):{path}", self.tag);
+            Box::pin(async move { Ok(body) })
+        }
+        fn write_file<'a>(&'a self, _: &'a Path, _: &'a str, _: &'a str) -> BoxFuture<'a, Result<String, String>> {
+            Box::pin(async { Ok("ok".into()) })
+        }
+        fn edit_file<'a>(&'a self, _: &'a Path, _: &'a str, _: &'a str, _: &'a str, _: bool) -> BoxFuture<'a, Result<(String, Option<usize>), String>> {
+            Box::pin(async { Ok(("ok".into(), None)) })
+        }
+        fn glob<'a>(&'a self, _: &'a Path, _: &'a str, _: Option<&'a str>) -> BoxFuture<'a, Result<String, String>> {
+            Box::pin(async { Ok(String::new()) })
+        }
+        fn grep<'a>(&'a self, _: &'a Path, _: &'a str, _: Option<&'a str>, _: Option<&'a str>, _: bool) -> BoxFuture<'a, Result<String, String>> {
+            Box::pin(async { Ok(String::new()) })
+        }
+    }
+
+    struct MemProvider {
+        items: Mutex<BTreeMap<String, WorkspaceInfo>>,
+    }
+
+    impl WorkspaceProvider for MemProvider {
+        fn name(&self) -> &str {
+            "cloud"
+        }
+        fn kind(&self) -> &'static str {
+            "mem"
+        }
+        fn caps(&self) -> ProviderCaps {
+            ProviderCaps { can_list: true, can_create: true, can_fork: true, can_park: true, can_remove: true }
+        }
+        fn default_cwd(&self) -> Option<&Path> {
+            Some(Path::new("/remote/work"))
+        }
+        fn list(&self) -> BoxFuture<'_, Result<Vec<WorkspaceInfo>, String>> {
+            let list: Vec<_> = self.items.lock().unwrap().values().cloned().collect();
+            Box::pin(async move { Ok(list) })
+        }
+        fn create(&self, req: CreateWorkspace) -> BoxFuture<'_, Result<WorkspaceInfo, String>> {
+            let info = WorkspaceInfo { provider: "cloud".into(), id: req.id.clone(), state: "parked".into(), parent: None, detail: None };
+            self.items.lock().unwrap().insert(req.id, info.clone());
+            Box::pin(async move { Ok(info) })
+        }
+        fn fork(&self, src_id: &str, new_id: &str) -> BoxFuture<'_, Result<WorkspaceInfo, String>> {
+            let info = WorkspaceInfo { provider: "cloud".into(), id: new_id.into(), state: "parked".into(), parent: Some(src_id.into()), detail: None };
+            self.items.lock().unwrap().insert(new_id.into(), info.clone());
+            Box::pin(async move { Ok(info) })
+        }
+        fn park(&self, _id: &str) -> BoxFuture<'_, Result<(), String>> {
+            Box::pin(async { Ok(()) })
+        }
+        fn remove(&self, id: &str) -> BoxFuture<'_, Result<(), String>> {
+            self.items.lock().unwrap().remove(id);
+            Box::pin(async { Ok(()) })
+        }
+        fn open(&self, id: &str, _: Option<WorkspaceCheckpoint>) -> Result<Arc<dyn Workspace>, String> {
+            Ok(Arc::new(MemWs { tag: id.to_owned() }))
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let work_dir = dir.path().join("host-work");
+    std::fs::create_dir_all(&work_dir).unwrap();
+    std::fs::write(work_dir.join("hello.txt"), "from-local-host\n").unwrap();
+
+    let mut initial = BTreeMap::new();
+    initial.insert(
+        "base".into(),
+        WorkspaceInfo { provider: "cloud".into(), id: "base".into(), state: "running".into(), parent: None, detail: None },
+    );
+    let mut reg = WorkspaceRegistry::new();
+    reg.register(Arc::new(MemProvider { items: Mutex::new(initial) }));
+    let workspaces = Arc::new(reg);
+
+    let cfg = Config {
+        sessions_dir: Some(dir.path().join("sessions")),
+        length_routing: false,
+        session_titles: false,
+        ..Config::default()
+    };
+
+    let llm = Arc::new(ScriptedProvider::new([
+        // Local session reads hello.txt -> host file
+        Message::assistant(
+            "",
+            vec![ToolCall { id: "l1".into(), name: "read_file".into(), arguments: r#"{"path":"hello.txt"}"#.into() }],
+        ),
+        Message::assistant("local done", vec![]),
+        // Remote session reads hello.txt -> MemWs
+        Message::assistant(
+            "",
+            vec![ToolCall { id: "r1".into(), name: "read_file".into(), arguments: r#"{"path":"hello.txt"}"#.into() }],
+        ),
+        Message::assistant("remote done", vec![]),
+    ]));
+
+    let cfg_c = cfg.clone();
+    let cwd_c = work_dir.clone();
+    let llm_c: Arc<dyn Provider> = llm.clone();
+    let ws_c = workspaces.clone();
+    let factory: Factory = Arc::new(move |kind| match kind {
+        OpenKind::New { cwd, workspace } => {
+            let d = cwd.unwrap_or_else(|| cwd_c.clone());
+            session::build(&cfg_c, &d, llm_c.clone(), ws_c.clone(), Start::New { workspace }, None)
+        }
+        OpenKind::Resume(id) => {
+            session::build(&cfg_c, &cwd_c, llm_c.clone(), ws_c.clone(), Start::Resume(&id), None)
+        }
+    });
+
+    let hub = Hub::with_workspaces(factory, Some(cfg.sessions_dir()), workspaces);
+    let (a_tx, mut a_rx) = hub.connect();
+    let (_b_tx, mut b_rx) = hub.connect();
+
+    // ListWorkspaces returns local + cloud
+    a_tx.send(Request::ListWorkspaces).unwrap();
+    let Notice::Workspaces { providers } = next_non_list(&mut a_rx).await else { panic!("expected Workspaces") };
+    assert_eq!(providers.len(), 2);
+    assert_eq!(providers[0].name, "local");
+    assert_eq!(providers[1].name, "cloud");
+    assert_eq!(providers[1].workspaces.len(), 1);
+
+    // ForkWorkspace broadcasts updated Workspaces to all connected clients.
+    a_tx.send(Request::ForkWorkspace { provider: "cloud".into(), src: "base".into(), dst: "feat-1".into() }).unwrap();
+    let Notice::Workspaces { providers: p_a } = next_non_list(&mut a_rx).await else { panic!("expected broadcast to A") };
+    let Notice::Workspaces { providers: p_b } = next_non_list(&mut b_rx).await else { panic!("expected broadcast to B") };
+    for ps in [p_a, p_b] {
+        let cloud = ps.iter().find(|p| p.name == "cloud").unwrap();
+        assert!(cloud.workspaces.iter().any(|w| w.id == "feat-1" && w.parent.as_deref() == Some("base")));
+    }
+
+    // Start a local session and a remote session simultaneously on the same hub.
+    a_tx.send(Request::New { cwd: None, workspace: None }).unwrap();
+    let Notice::Opened { snapshot: local_snap } = next_non_list(&mut a_rx).await else { panic!() };
+    assert_eq!(local_snap.workspace, None);
+    assert_eq!(local_snap.cwd, work_dir.display().to_string());
+
+    let remote_ref = WorkspaceRef { provider: "cloud".into(), id: "feat-1".into(), cwd: None };
+    a_tx.send(Request::New { cwd: None, workspace: Some(remote_ref.clone()) }).unwrap();
+    let Notice::Opened { snapshot: remote_snap } = next_non_list(&mut a_rx).await else { panic!() };
+    assert_eq!(remote_snap.workspace, Some(remote_ref.clone()));
+    assert_eq!(remote_snap.cwd, "/remote/work");
+
+    // Run one turn on the local session and verify it read the host file.
+    a_tx.send(Request::Send {
+        session_id: local_snap.session_id.clone(),
+        text: "read local".into(),
+        effort: Effort::Low,
+        model: None,
+        diagrams: false,
+    }).unwrap();
+    let local_evs = turn_events(&mut a_rx).await;
+    assert!(local_evs.iter().any(|e| matches!(e, AgentEvent::ToolEnd { output, .. } if output.content.contains("from-local-host"))));
+
+    // Run one turn on the remote session and verify it read from MemWs("feat-1").
+    a_tx.send(Request::Send {
+        session_id: remote_snap.session_id.clone(),
+        text: "read remote".into(),
+        effort: Effort::Low,
+        model: None,
+        diagrams: false,
+    }).unwrap();
+    let remote_evs = turn_events(&mut a_rx).await;
+    assert!(remote_evs.iter().any(|e| matches!(e, AgentEvent::ToolEnd { output, .. } if output.content.contains("remote(feat-1):hello.txt"))));
+
+    // List sessions reports workspace metadata for the remote session and None for local.
+    a_tx.send(Request::List).unwrap();
+    let recorded = loop {
+        if let Notice::Sessions { recorded, .. } = next(&mut a_rx).await {
+            if recorded.len() >= 2 {
+                break recorded;
+            }
+        }
+    };
+    let by_id: HashMap<_, _> = recorded.into_iter().map(|s| (s.id.clone(), s)).collect();
+    assert_eq!(by_id[&local_snap.session_id].workspace, None);
+    assert_eq!(by_id[&remote_snap.session_id].workspace, Some(remote_ref));
 }

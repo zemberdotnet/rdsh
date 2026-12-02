@@ -52,7 +52,12 @@ pub struct Config {
     pub session_titles: bool,
     /// Remote machines whose hubs the browser UI also attaches to (over SSH).
     pub hosts: Vec<HostConfig>,
-    pub workspace: Option<crate::workspace::WorkspaceConfig>,
+    /// Named remote workspace providers (`"local"` is always registered implicitly).
+    #[serde(default)]
+    pub workspace_providers: BTreeMap<String, crate::workspace::ProviderConfig>,
+    /// Optional default workspace for new sessions (when unset, sessions run locally).
+    #[serde(default)]
+    pub default_workspace: Option<crate::workspace::WorkspaceRef>,
     /// MCP servers launched over stdio and exposed as tools (keyed by server name).
     #[serde(default)]
     pub mcp_servers: BTreeMap<String, McpServerConfig>,
@@ -161,7 +166,8 @@ impl Default for Config {
             length_routing: true,
             session_titles: true,
             hosts: Vec::new(),
-            workspace: None,
+            workspace_providers: BTreeMap::new(),
+            default_workspace: None,
             mcp_servers: BTreeMap::new(),
             ssh_program: "ssh".into(),
             remote_command: vec!["rdsh".into(), "connect".into()],
@@ -283,6 +289,22 @@ impl Config {
                 bail!("config: mcp_servers.{name}.timeout_secs must be at least 1");
             }
         }
+        for name in self.workspace_providers.keys() {
+            if name.trim().is_empty() {
+                bail!("config: workspace_providers key must not be empty");
+            }
+        }
+        if let Some(ws) = &self.default_workspace {
+            if ws.provider.trim().is_empty() {
+                bail!("config: default_workspace.provider must not be empty");
+            }
+            if ws.provider != "local" && !self.workspace_providers.contains_key(&ws.provider) {
+                bail!(
+                    "config: default_workspace references unknown provider `{}`",
+                    ws.provider
+                );
+            }
+        }
         Ok(())
     }
 
@@ -292,10 +314,17 @@ impl Config {
             .unwrap_or_else(|| data_home().join("rdsh").join("sessions"))
     }
 
-    pub fn has_remote_workspace(&self) -> bool {
-        self.workspace
-            .as_ref()
-            .is_some_and(crate::workspace::WorkspaceConfig::is_remote)
+    pub fn has_remote_providers(&self) -> bool {
+        self.workspace_providers
+            .values()
+            .any(|p| !matches!(p, crate::workspace::ProviderConfig::Local))
+    }
+
+    pub fn build_workspace_registry(&self) -> std::sync::Arc<crate::workspace::WorkspaceRegistry> {
+        std::sync::Arc::new(crate::workspace::WorkspaceRegistry::from_config(
+            &self.workspace_providers,
+            &self.ssh_program,
+        ))
     }
 
     pub fn format_redacted(&self) -> String {
@@ -359,7 +388,8 @@ impl Config {
             "length_routing": self.length_routing,
             "session_titles": self.session_titles,
             "hosts": self.hosts,
-            "workspace": self.workspace,
+            "workspace_providers": self.workspace_providers,
+            "default_workspace": self.default_workspace,
             "mcp_servers": mcp_servers,
             "ssh_program": self.ssh_program,
             "remote_command": self.remote_command,

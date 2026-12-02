@@ -24,11 +24,11 @@ fn scripted_hub(dir: PathBuf, answers: Vec<&'static str>) -> Hub {
     let factory: Factory = Arc::new(move |kind| {
         let p: Arc<dyn Provider> = provider.clone();
         let cwd = match &kind {
-            OpenKind::New(Some(c)) => c.clone(),
+            OpenKind::New { cwd: Some(c), .. } => c.clone(),
             _ => d.clone(),
         };
         let id = format!("n{}", n.fetch_add(1, Ordering::SeqCst) + 1);
-        let t = trace::Trace::create(&d, &id, "scripted", &cwd, None)?;
+        let t = trace::Trace::create(&d, &id, "scripted", &cwd, None, None)?;
         Ok(Agent::new(AgentOptions {
             provider: p,
             tools: Arc::new(tools::builtin()),
@@ -103,7 +103,7 @@ async fn socket_clients_share_sessions_and_a_second_server_is_refused() {
     let (a_tx, mut a_rx) = net::connect_socket(&socket).await.unwrap();
     let work = dir.path().join("work");
     std::fs::create_dir_all(&work).unwrap();
-    a_tx.send(Request::New { cwd: Some(work.display().to_string()) }).unwrap();
+    a_tx.send(Request::New { cwd: Some(work.display().to_string()), workspace: None }).unwrap();
     let Notice::Opened { snapshot } = next(&mut a_rx).await else { panic!() };
     assert_eq!(snapshot.cwd, work.display().to_string());
     let evs = run_turn(&a_tx, &mut a_rx, &snapshot.session_id, "hi").await;
@@ -154,7 +154,7 @@ async fn rdsh_starts_its_hub_on_demand_and_it_stops_when_idle() {
     }
     net::ensure_server(&socket, &exe).await.unwrap();
     let (tx, mut rx) = net::connect_socket(&socket).await.unwrap();
-    tx.send(Request::New { cwd: Some(dir.path().display().to_string()) }).unwrap();
+    tx.send(Request::New { cwd: Some(dir.path().display().to_string()), workspace: None }).unwrap();
     let Notice::Opened { snapshot } = next(&mut rx).await else { panic!() };
     assert_eq!(snapshot.model, "deepseek-flash");
     net::ensure_server(&socket, &exe).await.unwrap();

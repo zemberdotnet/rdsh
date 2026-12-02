@@ -1,6 +1,11 @@
 //! Assembles an agent (provider, tools, subagents, trace) for a new or resumed session.
 
-use std::{collections::BTreeMap, path::Path, sync::Arc, time::Duration};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
 
 use anyhow::{Context, Result};
 
@@ -17,13 +22,17 @@ use crate::{
         self,
         task::Task,
         web::{Kagi, WebFetch, WebSearch},
+        workspace::WorkspaceTool,
     },
     trace::{self, Trace},
     util::new_session_id,
+    workspace::{WorkspaceRef, WorkspaceRegistry},
 };
 
 pub enum Start<'a> {
-    New,
+    New {
+        workspace: Option<WorkspaceRef>,
+    },
     /// Session id, unique prefix, or `last`.
     Resume(&'a str),
 }
@@ -32,17 +41,19 @@ pub fn build(
     cfg: &Config,
     cwd: &Path,
     provider: Arc<dyn Provider>,
+    workspaces: Arc<WorkspaceRegistry>,
     start: Start<'_>,
     questions: Option<Arc<tools::ask::Questions>>,
 ) -> Result<Agent> {
     let mcp = connect_mcp_sync(&cfg.mcp_servers);
-    build_inner(cfg, cwd, provider, start, questions, mcp)
+    build_inner(cfg, cwd, provider, workspaces, start, questions, mcp)
 }
 
 pub async fn build_async(
     cfg: &Config,
     cwd: &Path,
     provider: Arc<dyn Provider>,
+    workspaces: Arc<WorkspaceRegistry>,
     start: Start<'_>,
     questions: Option<Arc<tools::ask::Questions>>,
 ) -> Result<Agent> {
@@ -52,7 +63,7 @@ pub async fn build_async(
     } else {
         None
     };
-    build_inner(cfg, cwd, provider, start, questions, mcp)
+    build_inner(cfg, cwd, provider, workspaces, start, questions, mcp)
 }
 
 fn connect_mcp_sync(servers: &BTreeMap<String, McpServerConfig>) -> Option<Arc<McpManager>> {
@@ -78,42 +89,65 @@ fn connect_mcp_sync(servers: &BTreeMap<String, McpServerConfig>) -> Option<Arc<M
     (!manager.is_empty()).then(|| Arc::new(manager))
 }
 
+fn normalize_workspace_ref(ws: Option<WorkspaceRef>) -> (Option<WorkspaceRef>, Option<String>) {
+    match ws {
+        Some(w) if w.provider == "local" => (None, w.cwd.filter(|c| !c.is_empty())),
+        Some(w) => {
+            let cwd = w.cwd.clone().filter(|c| !c.is_empty());
+            (Some(w), cwd)
+        }
+        None => (None, None),
+    }
+}
+
 fn build_inner(
     cfg: &Config,
     cwd: &Path,
     provider: Arc<dyn Provider>,
+    workspaces: Arc<WorkspaceRegistry>,
     start: Start<'_>,
     questions: Option<Arc<tools::ask::Questions>>,
     mcp: Option<Arc<McpManager>>,
 ) -> Result<Agent> {
     let dir = cfg.sessions_dir();
-    let effective_cwd = cfg
-        .workspace
-        .as_ref()
-        .and_then(crate::workspace::WorkspaceConfig::default_cwd)
-        .unwrap_or(cwd);
-    let (session_id, trace, history, turn_model, last_checkpoint) = match start {
-        Start::New => {
+    let (session_id, trace, history, turn_model, workspace, workspace_ref, effective_cwd) = match start {
+        Start::New { workspace: requested } => {
+            let resolved = requested.or_else(|| cfg.default_workspace.clone());
+            let (ws_ref, ref_cwd) = normalize_workspace_ref(resolved);
+            let ws = workspaces
+                .open(ws_ref.as_ref(), None)
+                .map_err(|e| anyhow::anyhow!(e))?;
+            let effective_cwd = ref_cwd
+                .map(PathBuf::from)
+                .or_else(|| ws.default_cwd().map(Path::to_path_buf))
+                .unwrap_or_else(|| cwd.to_path_buf());
             let id = new_session_id();
-            let t = Trace::create(&dir, &id, provider.model(), effective_cwd, None)?;
-            (id, t, None, None, None)
+            let t = Trace::create(&dir, &id, provider.model(), &effective_cwd, None, ws_ref.as_ref())?;
+            (id, t, None, None, ws, ws_ref, effective_cwd)
         }
         Start::Resume(query) => {
             let path = trace::find_session(&dir, query)?;
             let loaded = trace::load(&path).with_context(|| format!("loading session {}", path.display()))?;
+            let (ws_ref, ref_cwd) = normalize_workspace_ref(loaded.workspace);
+            let ws = workspaces
+                .open(ws_ref.as_ref(), loaded.last_checkpoint)
+                .map_err(|e| anyhow::anyhow!(e))?;
+            let effective_cwd = if !loaded.cwd.is_empty() {
+                PathBuf::from(loaded.cwd)
+            } else {
+                ref_cwd
+                    .map(PathBuf::from)
+                    .or_else(|| ws.default_cwd().map(Path::to_path_buf))
+                    .unwrap_or_else(|| cwd.to_path_buf())
+            };
             let t = Trace::open_append(&path, &loaded.session_id)?;
             // Only a model switched to mid-session (`:model`) outlives the run; otherwise the
             // session follows the configured model.
             let switched = loaded.turn_model.filter(|m| *m != loaded.model);
-            (loaded.session_id, t, Some(loaded.messages), switched, loaded.last_checkpoint)
+            (loaded.session_id, t, Some(loaded.messages), switched, ws, ws_ref, effective_cwd)
         }
     };
     let bash_timeout = Duration::from_secs(cfg.bash_timeout_secs);
-    let workspace = crate::workspace::build(
-        cfg.workspace.as_ref(),
-        &cfg.ssh_program,
-        last_checkpoint,
-    );
     let mut base = tools::builtin_with_workspace(workspace.clone());
     if let Some(key) = &cfg.kagi_api_key {
         let kagi = Kagi::new(key.clone(), cfg.kagi_base_url.clone().unwrap_or_else(|| tools::web::DEFAULT_BASE_URL.into()))?;
@@ -146,6 +180,9 @@ fn build_inner(
         registry.add(Arc::new(tools::jobs::JobKill::new(jobs.clone())));
         Some(jobs)
     };
+    if workspaces.has_remote_providers() {
+        registry.add(Arc::new(WorkspaceTool::new(workspaces)));
+    }
     if let Some(q) = &questions {
         registry.add(Arc::new(tools::ask::AskTool::new(q.clone())));
     }
@@ -160,7 +197,7 @@ fn build_inner(
         tools: Arc::new(registry),
         system_prompt,
         max_steps: cfg.max_steps,
-        cwd: effective_cwd.to_owned(),
+        cwd: effective_cwd,
         bash_timeout,
         max_tool_output: cfg.max_tool_output_chars,
         trace: Some(trace),
@@ -173,6 +210,7 @@ fn build_inner(
     };
     agent.model = turn_model;
     agent.enable_workspace(workspace);
+    agent.set_workspace_ref(workspace_ref);
     if let Some(jobs) = local_jobs {
         agent.enable_jobs(jobs);
     }

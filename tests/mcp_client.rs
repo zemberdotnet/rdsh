@@ -261,9 +261,17 @@ async fn session_build_async_wires_mcp_tools_into_agent() {
         Message::assistant("got it", vec![]),
     ]));
 
-    let mut agent = session::build_async(&cfg, dir.path(), provider.clone(), Start::New, None)
-        .await
-        .unwrap();
+    let workspaces = cfg.build_workspace_registry();
+    let mut agent = session::build_async(
+        &cfg,
+        dir.path(),
+        provider.clone(),
+        workspaces,
+        Start::New { workspace: None },
+        None,
+    )
+    .await
+    .unwrap();
     let out = agent.run_turn("ping".into(), Arc::new(|_| {}), CancellationToken::new()).await;
     assert_eq!(out.text, "got it");
     assert!(out.error.is_none());
@@ -290,7 +298,15 @@ fn session_build_sync_works_on_multi_thread_runtime_and_without_runtime() {
 
     // Without an active Tokio runtime, sync session::build does not panic.
     let provider_no_rt = Arc::new(ScriptedProvider::new([Message::assistant("hi", vec![])]));
-    assert!(session::build(&cfg, dir.path(), provider_no_rt, Start::New, None).is_ok());
+    assert!(session::build(
+        &cfg,
+        dir.path(),
+        provider_no_rt,
+        cfg.build_workspace_registry(),
+        Start::New { workspace: None },
+        None,
+    )
+    .is_ok());
 
     // On a multi-threaded Tokio runtime (as in main.rs and hub), sync session::build connects MCP.
     let rt = tokio::runtime::Builder::new_multi_thread()
@@ -311,7 +327,15 @@ fn session_build_sync_works_on_multi_thread_runtime_and_without_runtime() {
             ),
             Message::assistant("done", vec![]),
         ]));
-        let mut agent = session::build(&cfg, dir.path(), provider.clone(), Start::New, None).unwrap();
+        let mut agent = session::build(
+            &cfg,
+            dir.path(),
+            provider.clone(),
+            cfg.build_workspace_registry(),
+            Start::New { workspace: None },
+            None,
+        )
+        .unwrap();
         let out = agent.run_turn("go".into(), Arc::new(|_| {}), CancellationToken::new()).await;
         assert_eq!(out.text, "done");
         let reqs = provider.requests();
@@ -335,7 +359,15 @@ fn session_build_sync_works_on_multi_thread_runtime_and_without_runtime() {
                 ),
                 Message::assistant("ok", vec![]),
             ]));
-            let mut a = session::build(&cfg_clone, &cwd, p.clone(), Start::New, None).unwrap();
+            let mut a = session::build(
+                &cfg_clone,
+                &cwd,
+                p.clone(),
+                cfg_clone.build_workspace_registry(),
+                Start::New { workspace: None },
+                None,
+            )
+            .unwrap();
             let o = a.run_turn("go".into(), Arc::new(|_| {}), CancellationToken::new()).await;
             assert_eq!(o.text, "ok");
             let worker_reqs = p.requests();

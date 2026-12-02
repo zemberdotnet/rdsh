@@ -1,10 +1,8 @@
-//! Contract tests for the generic `Workspace` trait and `WorkspaceConfig` factory.
-//!
-//! Proves `Agent`, built-in tools, and turn-end checkpointing depend only on `Workspace`
-//! (not on any specific provider like `agentvm`), using a pure in-memory `MockWorkspace`.
+//! Contract tests for the generic `Workspace`, `WorkspaceProvider`, `WorkspaceRegistry`,
+//! `ProviderConfig`, `WorkspaceTool`, and session trace persistence across resume.
 
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{BTreeMap, HashMap, VecDeque},
     path::Path,
     sync::{Arc, Mutex},
     time::Duration,
@@ -13,13 +11,16 @@ use std::{
 use anyhow::Result;
 use rdsh::{
     agent::{Agent, AgentEvent, AgentOptions},
+    cli::VmArgs,
     config::Config,
     llm::{BoxFuture as LlmFuture, Completion, Delta, Message, Provider, Request, ToolCall},
+    session::{self, Start},
     tools,
     trace::{self, Trace},
     workspace::{
-        self, BoxFuture, CheckpointTier, RemoteExecOutput, Workspace, WorkspaceCheckpoint,
-        WorkspaceConfig, agentvm::AgentVmConfig,
+        self, BoxFuture, CheckpointTier, CreateWorkspace, ProviderCaps, ProviderConfig,
+        RemoteExecOutput, Workspace, WorkspaceCheckpoint, WorkspaceInfo, WorkspaceProvider,
+        WorkspaceRef, WorkspaceRegistry, agentvm::AgentVmProviderConfig,
     },
 };
 use tokio_util::sync::CancellationToken;
@@ -48,17 +49,19 @@ impl Provider for ScriptedProvider {
 }
 
 struct MockWorkspace {
-    files: Mutex<HashMap<String, String>>,
-    commands: Mutex<Vec<String>>,
-    checkpoints: Mutex<Vec<(CheckpointTier, String)>>,
+    id: String,
+    files: Arc<Mutex<HashMap<String, String>>>,
+    commands: Arc<Mutex<Vec<String>>>,
+    checkpoints: Arc<Mutex<Vec<(CheckpointTier, String)>>>,
 }
 
 impl MockWorkspace {
-    fn new() -> Self {
+    fn new(id: &str) -> Self {
         Self {
-            files: Mutex::new(HashMap::new()),
-            commands: Mutex::new(Vec::new()),
-            checkpoints: Mutex::new(Vec::new()),
+            id: id.to_owned(),
+            files: Arc::new(Mutex::new(HashMap::new())),
+            commands: Arc::new(Mutex::new(Vec::new())),
+            checkpoints: Arc::new(Mutex::new(Vec::new())),
         }
     }
 }
@@ -177,19 +180,141 @@ impl Workspace for MockWorkspace {
     ) -> BoxFuture<'a, Result<Option<WorkspaceCheckpoint>>> {
         self.checkpoints.lock().unwrap().push((tier, reason.to_owned()));
         let cp = WorkspaceCheckpoint {
-            branch: "mock-sandbox".into(),
+            workspace_id: self.id.clone(),
             snapshot_id: "mock-snap-1".into(),
             tier: tier.as_str().into(),
-            worker: "mock".into(),
+            node: "mock".into(),
         };
         Box::pin(async move { Ok(Some(cp)) })
+    }
+}
+
+struct MockProvider {
+    name: String,
+    items: Mutex<BTreeMap<String, WorkspaceInfo>>,
+    opened: Mutex<Vec<(String, Option<WorkspaceCheckpoint>)>>,
+    handles: Mutex<HashMap<String, Arc<MockWorkspace>>>,
+}
+
+impl MockProvider {
+    fn new(name: &str) -> Self {
+        let mut items = BTreeMap::new();
+        items.insert(
+            "main".into(),
+            WorkspaceInfo {
+                provider: name.to_owned(),
+                id: "main".into(),
+                state: "running".into(),
+                parent: None,
+                detail: Some("std".into()),
+            },
+        );
+        Self {
+            name: name.to_owned(),
+            items: Mutex::new(items),
+            opened: Mutex::new(Vec::new()),
+            handles: Mutex::new(HashMap::new()),
+        }
+    }
+}
+
+impl WorkspaceProvider for MockProvider {
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn kind(&self) -> &'static str {
+        "mock"
+    }
+
+    fn caps(&self) -> ProviderCaps {
+        ProviderCaps {
+            can_list: true,
+            can_create: true,
+            can_fork: true,
+            can_park: true,
+            can_remove: true,
+        }
+    }
+
+    fn default_cwd(&self) -> Option<&Path> {
+        Some(Path::new("/sandbox"))
+    }
+
+    fn list(&self) -> BoxFuture<'_, Result<Vec<WorkspaceInfo>, String>> {
+        let out: Vec<_> = self.items.lock().unwrap().values().cloned().collect();
+        Box::pin(async move { Ok(out) })
+    }
+
+    fn create(&self, req: CreateWorkspace) -> BoxFuture<'_, Result<WorkspaceInfo, String>> {
+        let info = WorkspaceInfo {
+            provider: self.name.clone(),
+            id: req.id.clone(),
+            state: "parked".into(),
+            parent: None,
+            detail: req.options.get("profile").cloned(),
+        };
+        self.items.lock().unwrap().insert(req.id, info.clone());
+        Box::pin(async move { Ok(info) })
+    }
+
+    fn fork(&self, src_id: &str, new_id: &str) -> BoxFuture<'_, Result<WorkspaceInfo, String>> {
+        let mut items = self.items.lock().unwrap();
+        let res = if items.contains_key(src_id) {
+            let info = WorkspaceInfo {
+                provider: self.name.clone(),
+                id: new_id.to_owned(),
+                state: "parked".into(),
+                parent: Some(src_id.to_owned()),
+                detail: None,
+            };
+            items.insert(new_id.to_owned(), info.clone());
+            Ok(info)
+        } else {
+            Err(format!("source workspace '{src_id}' not found"))
+        };
+        Box::pin(async move { res })
+    }
+
+    fn park(&self, id: &str) -> BoxFuture<'_, Result<(), String>> {
+        let mut items = self.items.lock().unwrap();
+        let res = match items.get_mut(id) {
+            Some(w) => {
+                w.state = "parked".into();
+                Ok(())
+            }
+            None => Err(format!("workspace '{id}' not found")),
+        };
+        Box::pin(async move { res })
+    }
+
+    fn remove(&self, id: &str) -> BoxFuture<'_, Result<(), String>> {
+        let res = match self.items.lock().unwrap().remove(id) {
+            Some(_) => Ok(()),
+            None => Err(format!("workspace '{id}' not found")),
+        };
+        Box::pin(async move { res })
+    }
+
+    fn open(
+        &self,
+        id: &str,
+        initial_checkpoint: Option<WorkspaceCheckpoint>,
+    ) -> Result<Arc<dyn Workspace>, String> {
+        self.opened.lock().unwrap().push((id.to_owned(), initial_checkpoint));
+        let mut handles = self.handles.lock().unwrap();
+        let h = handles
+            .entry(id.to_owned())
+            .or_insert_with(|| Arc::new(MockWorkspace::new(id)))
+            .clone();
+        Ok(h)
     }
 }
 
 #[tokio::test]
 async fn agent_and_tools_work_against_any_mock_workspace() {
     let dir = tempfile::tempdir().unwrap();
-    let mock = Arc::new(MockWorkspace::new());
+    let mock = Arc::new(MockWorkspace::new("mock-sandbox"));
     let ws: Arc<dyn Workspace> = mock.clone();
     assert_eq!(ws.default_cwd(), Some(Path::new("/sandbox")));
 
@@ -235,7 +360,7 @@ async fn agent_and_tools_work_against_any_mock_workspace() {
     let mut registry = tools::builtin_with_workspace(ws.clone());
     registry.add(Arc::new(tools::bash::Bash::with_workspace(ws.clone(), false)));
 
-    let trace = Trace::create(dir.path(), "sess-mock", "scripted", Path::new("/sandbox"), None).unwrap();
+    let trace = Trace::create(dir.path(), "sess-mock", "scripted", Path::new("/sandbox"), None, None).unwrap();
     let trace_path = trace.path.clone();
 
     let mut agent = Agent::new(AgentOptions {
@@ -279,47 +404,182 @@ async fn agent_and_tools_work_against_any_mock_workspace() {
     assert_eq!(
         loaded.last_checkpoint,
         Some(WorkspaceCheckpoint {
-            branch: "mock-sandbox".into(),
+            workspace_id: "mock-sandbox".into(),
             snapshot_id: "mock-snap-1".into(),
             tier: "source".into(),
-            worker: "mock".into(),
+            node: "mock".into(),
         })
     );
 }
 
-#[test]
-fn workspace_config_tagged_serde_and_factory_build() {
-    let local_cfg: WorkspaceConfig = serde_json::from_str(r#"{"provider":"local"}"#).unwrap();
-    assert!(!local_cfg.is_remote());
-    assert_eq!(local_cfg.default_cwd(), None);
-    let local_ws = workspace::build(Some(&local_cfg), "ssh", None);
-    assert!(!local_ws.is_remote());
+#[tokio::test]
+async fn session_persists_workspace_ref_across_resume_and_exposes_workspace_tool() {
+    let dir = tempfile::tempdir().unwrap();
+    let mock_provider = Arc::new(MockProvider::new("cloud"));
+    let mut reg = WorkspaceRegistry::new();
+    reg.register(mock_provider.clone());
+    let workspaces = Arc::new(reg);
 
-    let agentvm_json = r#"{
-        "provider": "agentvm",
-        "branch": "feat-1",
-        "workers": ["coder.spot-1"],
-        "transport_command": ["coder", "ssh", "{worker}", "--"]
+    let cfg = Config {
+        sessions_dir: Some(dir.path().join("sessions")),
+        length_routing: false,
+        session_titles: false,
+        ..Config::default()
+    };
+
+    let ws_ref = WorkspaceRef {
+        provider: "cloud".into(),
+        id: "main".into(),
+        cwd: Some("/sandbox/app".into()),
+    };
+
+    let llm = ScriptedProvider::new(vec![
+        Completion {
+            message: Message::Assistant {
+                content: String::new(),
+                reasoning: None,
+                replay: Vec::new(),
+                tool_calls: vec![
+                    ToolCall {
+                        id: "w1".into(),
+                        name: "workspace".into(),
+                        arguments: r#"{"action":"fork","provider":"cloud","src":"main","dst":"exp-1"}"#.into(),
+                    },
+                    ToolCall {
+                        id: "w2".into(),
+                        name: "write_file".into(),
+                        arguments: r#"{"path":"note.txt","content":"persisted"}"#.into(),
+                    },
+                ],
+            },
+            usage: None,
+            finish_reason: None,
+        },
+        Completion {
+            message: Message::Assistant {
+                content: "Forked and wrote.".into(),
+                reasoning: None,
+                replay: Vec::new(),
+                tool_calls: Vec::new(),
+            },
+            usage: None,
+            finish_reason: None,
+        },
+    ]);
+
+    let mut agent = session::build(
+        &cfg,
+        dir.path(),
+        llm,
+        workspaces.clone(),
+        Start::New { workspace: Some(ws_ref.clone()) },
+        None,
+    )
+    .unwrap();
+    assert_eq!(agent.cwd(), Path::new("/sandbox/app"));
+    assert_eq!(agent.workspace_ref(), Some(&ws_ref));
+    let session_id = agent.session_id().unwrap().to_owned();
+
+    let out = agent.run_turn("fork and write".into(), Arc::new(|_| {}), CancellationToken::new()).await;
+    assert_eq!(out.text, "Forked and wrote.");
+    drop(agent);
+
+    let summaries = workspaces.list_all().await;
+    let cloud = summaries.iter().find(|p| p.name == "cloud").unwrap();
+    assert!(cloud.workspaces.iter().any(|w| w.id == "exp-1" && w.parent.as_deref() == Some("main")));
+
+    // Resume restores WorkspaceRef, cwd, and passes the last checkpoint back to provider.open().
+    let llm2 = ScriptedProvider::new(vec![Completion {
+        message: Message::Assistant {
+            content: "Resumed.".into(),
+            reasoning: None,
+            replay: Vec::new(),
+            tool_calls: Vec::new(),
+        },
+        usage: None,
+        finish_reason: None,
+    }]);
+    let resumed = session::build(
+        &cfg,
+        dir.path(),
+        llm2,
+        workspaces.clone(),
+        Start::Resume(&session_id),
+        None,
+    )
+    .unwrap();
+    assert_eq!(resumed.cwd(), Path::new("/sandbox/app"));
+    assert_eq!(resumed.workspace_ref(), Some(&ws_ref));
+
+    let opened = mock_provider.opened.lock().unwrap();
+    assert_eq!(opened.len(), 2);
+    assert_eq!(opened[0].0, "main");
+    assert_eq!(opened[0].1, None);
+    assert_eq!(opened[1].0, "main");
+    assert_eq!(
+        opened[1].1.as_ref().map(|c| c.snapshot_id.as_str()),
+        Some("mock-snap-1")
+    );
+}
+
+#[test]
+fn provider_config_tagged_serde_and_apply_vm_args() {
+    let raw = r#"{
+        "workspace_providers": {
+            "niwo": {
+                "kind": "agentvm",
+                "workers": ["coder.spot-1"],
+                "transport_command": ["coder", "ssh", "{worker}", "--"]
+            }
+        },
+        "default_workspace": {
+            "provider": "niwo",
+            "id": "feat-1"
+        }
     }"#;
-    let parsed: WorkspaceConfig = serde_json::from_str(agentvm_json).unwrap();
-    assert!(parsed.is_remote());
-    assert_eq!(parsed.default_cwd(), Some(Path::new("/home/dev/work")));
-    match &parsed {
-        WorkspaceConfig::Agentvm(AgentVmConfig { branch, transport_command, .. }) => {
-            assert_eq!(branch, "feat-1");
+    let cfg: Config = serde_json::from_str(raw).unwrap();
+    cfg.validate().unwrap();
+    assert!(cfg.has_remote_providers());
+    match cfg.workspace_providers.get("niwo") {
+        Some(ProviderConfig::Agentvm(AgentVmProviderConfig { workers, transport_command, .. })) => {
+            assert_eq!(workers, &["coder.spot-1"]);
             assert_eq!(
                 transport_command.as_deref(),
                 Some(&["coder".into(), "ssh".into(), "{worker}".into(), "--".into()][..])
             );
         }
-        other => panic!("expected Agentvm variant, got {other:?}"),
+        other => panic!("expected Agentvm provider, got {other:?}"),
     }
 
-    let mut cfg = Config::default();
-    assert!(!cfg.has_remote_workspace());
-    cfg.workspace = Some(parsed);
-    assert!(cfg.has_remote_workspace());
+    let reg = cfg.build_workspace_registry();
+    assert!(reg.has_remote_providers());
+    assert_eq!(reg.default_cwd("local"), None);
+    assert_eq!(reg.default_cwd("niwo"), Some(Path::new("/home/dev/work")));
+    assert!(!reg.open(None, None).unwrap().is_remote());
+    assert!(reg.open(cfg.default_workspace.as_ref(), None).unwrap().is_remote());
+
     let redacted = cfg.format_redacted();
-    assert!(redacted.contains("\"workspace\""), "expected workspace key in redacted config:\n{redacted}");
-    assert!(redacted.contains("\"provider\": \"agentvm\""), "got:\n{redacted}");
+    assert!(redacted.contains("\"workspace_providers\""), "got:\n{redacted}");
+    assert!(redacted.contains("\"default_workspace\""), "got:\n{redacted}");
+
+    let mut adhoc = Config::default();
+    assert!(!adhoc.has_remote_providers());
+    workspace::apply_vm_args(
+        &mut adhoc.workspace_providers,
+        &mut adhoc.default_workspace,
+        &adhoc.ssh_program,
+        &VmArgs {
+            vm_branch: Some("fix-9".into()),
+            vm_workers: vec!["niwo@niwo".into()],
+            vm_seed: Some("base".into()),
+            vm_image: Some("rust".into()),
+            vm_provider_cmd: None,
+        },
+    );
+    adhoc.validate().unwrap();
+    assert_eq!(
+        adhoc.default_workspace,
+        Some(WorkspaceRef { provider: "vm".into(), id: "fix-9".into(), cwd: None })
+    );
+    assert!(adhoc.workspace_providers.contains_key("vm"));
 }

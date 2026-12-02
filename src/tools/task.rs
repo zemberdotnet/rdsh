@@ -108,7 +108,7 @@ impl Tool for Task {
                     // Another process (or an older run) may already own the next id; skip past it.
                     let mut attempt = 0;
                     loop {
-                        match Trace::create(dir, &child_id, model, &ctx.cwd, Some(&self.parent_session)) {
+                        match Trace::create(dir, &child_id, model, &ctx.cwd, Some(&self.parent_session), None) {
                             Ok(t) => break Some(t),
                             Err(_) if attempt < 100 && dir.join(format!("{child_id}.jsonl")).exists() => {
                                 attempt += 1;

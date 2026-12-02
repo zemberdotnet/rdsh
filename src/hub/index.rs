@@ -8,7 +8,10 @@ use std::{
     time::SystemTime,
 };
 
-use crate::trace::{self, SessionInfo};
+use crate::{
+    trace::{self, SessionInfo},
+    workspace::WorkspaceRef,
+};
 
 use super::slot::Slot;
 
@@ -27,7 +30,15 @@ impl SessionIndex {
         Self { enabled: true, entries }
     }
 
-    pub fn register(&mut self, id: &str, path: PathBuf, cwd: &Path, has_input: bool, title_hint: Option<&str>) {
+    pub fn register(
+        &mut self,
+        id: &str,
+        path: PathBuf,
+        cwd: &Path,
+        workspace: Option<&WorkspaceRef>,
+        has_input: bool,
+        title_hint: Option<&str>,
+    ) {
         if !self.enabled {
             return;
         }
@@ -38,6 +49,11 @@ impl SessionIndex {
                 info.has_input |= has_input;
                 if info.cwd.is_empty() {
                     info.cwd = cwd_str;
+                }
+                if info.workspace.is_none()
+                    && let Some(ws) = workspace
+                {
+                    info.workspace = Some(ws.clone());
                 }
                 if info.title.is_empty()
                     && let Some(t) = title_hint
@@ -52,6 +68,7 @@ impl SessionIndex {
                     modified: SystemTime::now(),
                     parent: None,
                     cwd: cwd_str,
+                    workspace: workspace.cloned(),
                     has_input,
                     slug: None,
                     title: title_hint.unwrap_or("").to_owned(),
@@ -141,7 +158,7 @@ mod tests {
     #[test]
     fn incremental_updates_reflect_lifecycle_without_disk_rescan() {
         let dir = tempfile::tempdir().unwrap();
-        let mut t = trace::Trace::create(dir.path(), "s1", "m", dir.path(), None).unwrap();
+        let mut t = trace::Trace::create(dir.path(), "s1", "m", dir.path(), None, None).unwrap();
         t.record(trace::TraceEvent::Message { message: Message::user("initial prompt") }).unwrap();
         drop(t);
 
@@ -156,7 +173,7 @@ mod tests {
         std::fs::remove_dir_all(dir.path()).unwrap();
         assert!(!dir.path().exists());
 
-        index.register("s2", path_s2, Path::new("/tmp"), false, None);
+        index.register("s2", path_s2, Path::new("/tmp"), None, false, None);
         assert_eq!(index.recorded(&empty).len(), 1);
 
         index.on_send("s2", "fix async hub");

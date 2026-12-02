@@ -3,7 +3,7 @@
 //! Every type here is serializable so the same messages can cross a socket unchanged when the
 //! hub runs in its own process (`rdsh serve`) or on another machine.
 
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 
 use serde::{Deserialize, Serialize};
 
@@ -12,6 +12,7 @@ use crate::{
     diff::FileDiff,
     llm::{Effort, Message, Usage},
     trace::SessionInfo,
+    workspace::{ProviderSummary, WorkspaceRef},
 };
 
 /// Client → hub.
@@ -21,13 +22,32 @@ use crate::{
 pub enum Request {
     /// Ask for a `Sessions` notice.
     List,
-    /// Start a new session in `cwd` (the host's default directory when absent); answered with
-    /// `Opened`.
+    /// Start a new session in `cwd` (the host's default directory when absent) and optional
+    /// `workspace`; answered with `Opened`.
     New {
         #[serde(default)]
         #[cfg_attr(test, ts(optional = nullable))]
         cwd: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(test, ts(optional))]
+        workspace: Option<WorkspaceRef>,
     },
+    /// Ask for a `Workspaces` notice listing all configured workspace providers and workspaces.
+    ListWorkspaces,
+    /// Create a workspace on `provider`; broadcasts updated `Workspaces`.
+    CreateWorkspace {
+        provider: String,
+        id: String,
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        #[cfg_attr(test, ts(optional, type = "Record<string, string>"))]
+        options: BTreeMap<String, String>,
+    },
+    /// Fork `src` into `dst` on `provider`; broadcasts updated `Workspaces`.
+    ForkWorkspace { provider: String, src: String, dst: String },
+    /// Park/stop workspace `id` on `provider`; broadcasts updated `Workspaces`.
+    ParkWorkspace { provider: String, id: String },
+    /// Remove workspace `id` from `provider`; broadcasts updated `Workspaces`.
+    RemoveWorkspace { provider: String, id: String },
     /// Attach to a session (id, unique prefix, or `last`), resuming it from its trace when no
     /// agent runs it yet; answered with `Opened`.
     Open { session_id: String },
@@ -99,6 +119,9 @@ pub enum Notice {
     /// Recorded sessions plus which of them the hub currently runs. Sent on `List` and whenever
     /// that set changes.
     Sessions { recorded: Vec<SessionInfo>, open: Vec<String>, running: Vec<String> },
+    /// Configured workspace providers and their current workspaces. Sent on `ListWorkspaces`
+    /// and broadcast after create/fork/park/remove.
+    Workspaces { providers: Vec<ProviderSummary> },
     /// The client is now subscribed to `snapshot.session_id`; events follow the snapshot.
     Opened { snapshot: Snapshot },
     /// The full pending queue (excluding the active turn), sent to opted-in subscribers.
@@ -138,6 +161,9 @@ pub struct Snapshot {
     pub session_id: String,
     pub model: String,
     pub cwd: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub workspace: Option<WorkspaceRef>,
     #[serde(with = "arc_vec")]
     #[cfg_attr(test, ts(type = "Array<Message>"))]
     pub history: Vec<Arc<Message>>,

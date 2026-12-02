@@ -90,6 +90,7 @@ pub struct Agent {
     /// Questions from `ask` waiting for the user; set by a client that can answer them.
     questions: Option<Arc<crate::tools::ask::Questions>>,
     workspace: Arc<dyn crate::workspace::Workspace>,
+    workspace_ref: Option<crate::workspace::WorkspaceRef>,
 }
 
 impl Drop for Agent {
@@ -171,11 +172,20 @@ impl Agent {
             jobs: None,
             questions: None,
             workspace: Arc::new(crate::workspace::LocalWorkspace),
+            workspace_ref: None,
         }
     }
 
     pub fn enable_workspace(&mut self, workspace: Arc<dyn crate::workspace::Workspace>) {
         self.workspace = workspace;
+    }
+
+    pub fn set_workspace_ref(&mut self, workspace_ref: Option<crate::workspace::WorkspaceRef>) {
+        self.workspace_ref = workspace_ref;
+    }
+
+    pub fn workspace_ref(&self) -> Option<&crate::workspace::WorkspaceRef> {
+        self.workspace_ref.as_ref()
     }
 
     pub fn enable_jobs(&mut self, jobs: Arc<Jobs>) {
@@ -355,24 +365,14 @@ impl Agent {
             if calls.is_empty() {
                 if ran_tools && self.workspace.is_remote() {
                     if let Some(cp) = self.workspace.take_pending_checkpoint() {
-                        self.log(TraceEvent::WorkspaceCheckpoint {
-                            branch: cp.branch,
-                            snapshot_id: cp.snapshot_id,
-                            tier: cp.tier,
-                            worker: cp.worker,
-                        });
+                        self.log(TraceEvent::WorkspaceCheckpoint { checkpoint: cp });
                     }
                     match self
                         .workspace
                         .checkpoint(crate::workspace::CheckpointTier::Source, "turn-end")
                         .await
                     {
-                        Ok(Some(cp)) => self.log(TraceEvent::WorkspaceCheckpoint {
-                            branch: cp.branch,
-                            snapshot_id: cp.snapshot_id,
-                            tier: cp.tier,
-                            worker: cp.worker,
-                        }),
+                        Ok(Some(cp)) => self.log(TraceEvent::WorkspaceCheckpoint { checkpoint: cp }),
                         Ok(None) => {}
                         Err(e) => sink(AgentEvent::Warning(format!(
                             "workspace checkpoint skipped: {e:#}"
@@ -384,12 +384,7 @@ impl Agent {
             ran_tools = true;
             let results = self.run_tools(&calls, &sink, &cancel).await;
             if let Some(cp) = self.workspace.take_pending_checkpoint() {
-                self.log(TraceEvent::WorkspaceCheckpoint {
-                    branch: cp.branch,
-                    snapshot_id: cp.snapshot_id,
-                    tier: cp.tier,
-                    worker: cp.worker,
-                });
+                self.log(TraceEvent::WorkspaceCheckpoint { checkpoint: cp });
             }
             for (call, (output, duration_ms)) in calls.into_iter().zip(results) {
                 self.log(TraceEvent::ToolMeta { call_id: call.id.clone(), is_error: output.is_error, duration_ms });

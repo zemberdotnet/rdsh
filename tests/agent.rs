@@ -27,7 +27,7 @@ fn agent_with(provider: Arc<dyn Provider>, cwd: &std::path::Path, trace_dir: Opt
         trace_dir.map(|d| d.to_path_buf()),
         "parent".into(),
     )));
-    let trace = trace_dir.map(|d| trace::Trace::create(d, "parent", "scripted", cwd, None).unwrap());
+    let trace = trace_dir.map(|d| trace::Trace::create(d, "parent", "scripted", cwd, None, None).unwrap());
     Agent::new(AgentOptions {
         provider,
         tools: Arc::new(reg),
@@ -269,7 +269,7 @@ async fn subagent_ids_continue_after_existing_traces_and_are_reported() {
     let dir = tempfile::tempdir().unwrap();
     let traces = tempfile::tempdir().unwrap();
     for n in [1, 2] {
-        trace::Trace::create(traces.path(), &format!("parent-sub{n}"), "m", dir.path(), Some("parent")).unwrap();
+        trace::Trace::create(traces.path(), &format!("parent-sub{n}"), "m", dir.path(), Some("parent"), None).unwrap();
     }
     let provider = Arc::new(ScriptedProvider::new([
         Message::assistant("", vec![call("t1", "task", serde_json::json!({"description": "scan lexer", "prompt": "go"}))]),
@@ -355,7 +355,7 @@ async fn sessions_are_titled_once_in_the_background() {
     let traces = tempfile::tempdir().unwrap();
     let provider = Arc::new(ScriptedProvider::new([Message::assistant("a", vec![]), Message::assistant("b", vec![])]));
     let namer = Arc::new(ScriptedProvider::new([Message::assistant("Fix Markdown Rendering.", vec![])]));
-    let t = trace::Trace::create(traces.path(), "s1", "scripted", dir.path(), None).unwrap();
+    let t = trace::Trace::create(traces.path(), "s1", "scripted", dir.path(), None, None).unwrap();
     let path = t.path.clone();
     let mut agent = Agent::new(AgentOptions {
         provider: provider.clone(),

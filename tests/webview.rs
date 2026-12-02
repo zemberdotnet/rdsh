@@ -28,11 +28,11 @@ fn scripted_hub(dir: PathBuf, answers: Vec<&'static str>) -> Hub {
     let factory: Factory = Arc::new(move |kind| {
         let p: Arc<dyn Provider> = provider.clone();
         let cwd = match &kind {
-            OpenKind::New(Some(c)) => c.clone(),
+            OpenKind::New { cwd: Some(c), .. } => c.clone(),
             _ => d.clone(),
         };
         let id = format!("w{}", n.fetch_add(1, Ordering::SeqCst) + 1);
-        let t = trace::Trace::create(&d, &id, "scripted", &cwd, None)?;
+        let t = trace::Trace::create(&d, &id, "scripted", &cwd, None, None)?;
         Ok(Agent::new(AgentOptions {
             provider: p,
             tools: Arc::new(tools::builtin()),

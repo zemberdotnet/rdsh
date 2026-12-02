@@ -44,8 +44,12 @@ fn real_main() -> Result<i32> {
             cfg.length_routing = false;
             runtime()?.block_on(async {
                 let provider: Arc<dyn Provider> = providers::build(&cfg)?;
-                let start = args.resume.as_deref().map_or(Start::New, Start::Resume);
-                let mut agent = session::build(&cfg, &cwd, provider, start, None)?;
+                let workspaces = cfg.build_workspace_registry();
+                let start = match args.resume.as_deref() {
+                    Some(id) => Start::Resume(id),
+                    None => Start::New { workspace: None },
+                };
+                let mut agent = session::build(&cfg, &cwd, provider, workspaces, start, None)?;
                 agent.effort = cfg.effort;
                 if args.model.is_some() {
                     // An explicit `-m` wins over a model the resumed session was switched to.
@@ -139,9 +143,16 @@ fn real_main() -> Result<i32> {
                 let provider: Arc<dyn Provider> = providers::build(&cfg)?;
                 let idle = (cfg.serve_idle_secs > 0).then(|| Duration::from_secs(cfg.serve_idle_secs));
                 let sessions_dir = cfg.sessions_dir();
-                let factory = factory(cfg, cwd, provider);
+                let workspaces = cfg.build_workspace_registry();
+                let factory = factory(cfg, cwd, provider, workspaces.clone());
                 runtime()?.block_on(async {
-                    net::serve_with_watch(Hub::new(factory, Some(sessions_dir)), &socket, idle, true).await?;
+                    net::serve_with_watch(
+                        Hub::with_workspaces(factory, Some(sessions_dir), workspaces),
+                        &socket,
+                        idle,
+                        true,
+                    )
+                    .await?;
                     Ok(0)
                 })
             }
@@ -205,19 +216,7 @@ fn run_ui(args: UiArgs) -> Result<i32> {
         }
         None => None,
     };
-    let socket = args.socket.clone().unwrap_or_else(|| {
-        let base = net::default_socket();
-        match &args.vm.vm_branch {
-            Some(branch) => {
-                let safe: String = branch
-                    .chars()
-                    .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
-                    .collect();
-                base.with_file_name(format!("hub-vm-{safe}.sock"))
-            }
-            None => base,
-        }
-    });
+    let socket = args.socket.clone().unwrap_or_else(net::default_socket);
     let mut serve_args = args.vm.to_cli_args();
     if let Some(m) = &args.model {
         serve_args.push("--model".into());
@@ -227,10 +226,15 @@ fn run_ui(args: UiArgs) -> Result<i32> {
     let mut hosts = vec![HostSpec { name: "local".into(), local: true, dir: None, ssh: None }];
     hosts.extend(remote_hosts(&cfg, &args.hosts)?.iter().map(HostSpec::remote));
     let ui_cwd = cfg
-        .workspace
+        .default_workspace
         .as_ref()
-        .and_then(rdsh::workspace::WorkspaceConfig::default_cwd)
-        .map(|p| p.display().to_string())
+        .and_then(|w| {
+            w.cwd.clone().or_else(|| {
+                cfg.build_workspace_registry()
+                    .default_cwd(&w.provider)
+                    .map(|p| p.display().to_string())
+            })
+        })
         .unwrap_or_else(|| cwd.display().to_string());
     let settings = Settings {
         cwd: ui_cwd,
@@ -299,7 +303,12 @@ fn load_config(cwd: &Path, model: Option<&str>, vm: &VmArgs) -> Result<Config> {
     if let Some(m) = model {
         cfg.model = m.to_owned();
     }
-    rdsh::workspace::apply_vm_args(&mut cfg.workspace, &cfg.ssh_program, vm);
+    rdsh::workspace::apply_vm_args(
+        &mut cfg.workspace_providers,
+        &mut cfg.default_workspace,
+        &cfg.ssh_program,
+        vm,
+    );
     Ok(cfg)
 }
 
@@ -407,22 +416,48 @@ fn remote_hosts(cfg: &Config, host_flags: &[String]) -> Result<Vec<HostConfig>> 
     Ok(remotes)
 }
 
-fn factory(cfg: Config, default_cwd: PathBuf, provider: Arc<dyn Provider>) -> Factory {
+fn factory(
+    cfg: Config,
+    default_cwd: PathBuf,
+    provider: Arc<dyn Provider>,
+    workspaces: Arc<rdsh::workspace::WorkspaceRegistry>,
+) -> Factory {
     Arc::new(move |kind| {
         let questions = Some(Arc::new(rdsh::tools::ask::Questions::default()));
         match kind {
-            OpenKind::New(dir) => {
+            OpenKind::New { cwd: dir, workspace } => {
+                let is_remote = match &workspace {
+                    Some(w) => w.provider != "local",
+                    None => cfg
+                        .default_workspace
+                        .as_ref()
+                        .is_some_and(|w| w.provider != "local"),
+                };
                 let dir = dir.unwrap_or_else(|| default_cwd.clone());
-                if !cfg.has_remote_workspace() && !dir.is_dir() {
+                if !is_remote && !dir.is_dir() {
                     bail!("{} is not a directory on this host", dir.display());
                 }
-                session::build(&cfg, &dir, provider.clone(), Start::New, questions)
+                session::build(
+                    &cfg,
+                    &dir,
+                    provider.clone(),
+                    workspaces.clone(),
+                    Start::New { workspace },
+                    questions,
+                )
             }
             OpenKind::Resume(id) => {
                 let path = trace::find_session(&cfg.sessions_dir(), &id)?;
                 let recorded = trace::load(&path)?.cwd;
                 let dir = if recorded.is_empty() { default_cwd.clone() } else { PathBuf::from(recorded) };
-                session::build(&cfg, &dir, provider.clone(), Start::Resume(&id), questions)
+                session::build(
+                    &cfg,
+                    &dir,
+                    provider.clone(),
+                    workspaces.clone(),
+                    Start::Resume(&id),
+                    questions,
+                )
             }
         }
     })
@@ -444,6 +479,7 @@ fn print_trace_json(path: &Path) -> Result<()> {
         "turn_model": loaded.turn_model,
         "cwd": loaded.cwd,
         "parent": loaded.parent,
+        "workspace": loaded.workspace,
         "records": loaded.records,
     });
     println!("{}", serde_json::to_string_pretty(&out)?);
@@ -453,6 +489,9 @@ fn print_trace_json(path: &Path) -> Result<()> {
 fn print_trace(path: &Path) -> Result<()> {
     let loaded = trace::load(path)?;
     println!("session {}  model {}  cwd {}", loaded.session_id, loaded.model, loaded.cwd);
+    if let Some(ws) = &loaded.workspace {
+        println!("workspace {}/{}", ws.provider, ws.id);
+    }
     if let Some(p) = &loaded.parent {
         println!("parent {p}");
     }
@@ -489,8 +528,11 @@ fn print_trace(path: &Path) -> Result<()> {
             trace::TraceEvent::Error { message } => println!("\n✗ error: {message}"),
             trace::TraceEvent::Cancelled => println!("\n⨯ interrupted"),
             trace::TraceEvent::Turn { model, effort } => println!("\n── turn: {model}, thinking {}", effort.name()),
-            trace::TraceEvent::WorkspaceCheckpoint { branch, snapshot_id, tier, worker } => {
-                println!("    [checkpoint {branch} ({tier}) -> {snapshot_id} via {worker}]")
+            trace::TraceEvent::WorkspaceCheckpoint { checkpoint } => {
+                println!(
+                    "    [checkpoint {} ({}) -> {} via {}]",
+                    checkpoint.workspace_id, checkpoint.tier, checkpoint.snapshot_id, checkpoint.node
+                )
             }
             _ => {}
         }

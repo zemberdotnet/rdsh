@@ -1,10 +1,11 @@
-//! Execution & filesystem backend abstraction for `rdsh` (`LocalWorkspace` and `AgentVmWorkspace`).
+//! Execution & filesystem backend abstraction for `rdsh` (`Workspace`, `WorkspaceProvider`, `WorkspaceRegistry`).
 
 #![forbid(unsafe_code)]
 
 pub mod agentvm;
 
 use std::{
+    collections::BTreeMap,
     future::Future,
     path::{Path, PathBuf},
     pin::Pin,
@@ -12,69 +13,317 @@ use std::{
     time::Duration,
 };
 
+use futures_util::future::join_all;
 use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
-/// Pluggable workspace backend configuration (`~/.config/rdsh/config.json` -> `"workspace"`).
-///
-/// Any workspace implementation (local host, `agentvm` microVM, E2B, Modal, Docker, mock)
-/// plugs into `rdsh` through this tagged config and the [`Workspace`] trait.
+/// Generic pointer to a workspace managed by a registered provider.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct WorkspaceRef {
+    pub provider: String,
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub cwd: Option<String>,
+}
+
+/// Lifecycle actions supported by a [`WorkspaceProvider`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct ProviderCaps {
+    pub can_list: bool,
+    pub can_create: bool,
+    pub can_fork: bool,
+    pub can_park: bool,
+    pub can_remove: bool,
+}
+
+/// Summary of one workspace reported by a provider.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct WorkspaceInfo {
+    pub provider: String,
+    pub id: String,
+    pub state: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub parent: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub detail: Option<String>,
+}
+
+/// Summary of one configured provider and its current workspaces.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct ProviderSummary {
+    pub name: String,
+    pub kind: String,
+    pub caps: ProviderCaps,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub default_cwd: Option<String>,
+    pub workspaces: Vec<WorkspaceInfo>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub error: Option<String>,
+}
+
+/// Parameters for creating a new workspace on a provider.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct CreateWorkspace {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[cfg_attr(test, ts(optional, type = "Record<string, string>"))]
+    pub options: BTreeMap<String, String>,
+}
+
+/// Tagged workspace provider configuration (`~/.config/rdsh/config.json` -> `"workspace_providers"`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "provider", rename_all = "snake_case")]
-pub enum WorkspaceConfig {
-    /// Direct execution on the local host OS (default).
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ProviderConfig {
+    /// Direct execution on the local host OS (always registered implicitly as `"local"`).
     Local,
-    /// Branchable Linux microVM backed by `agentvm serve --stdio`.
-    Agentvm(agentvm::AgentVmConfig),
+    /// Multi-workspace microVM provider backed by `agentvm serve --stdio`.
+    Agentvm(agentvm::AgentVmProviderConfig),
 }
 
-impl WorkspaceConfig {
-    pub fn is_remote(&self) -> bool {
-        !matches!(self, Self::Local)
+/// Manages a family of workspaces and opens [`Workspace`] handles for individual sessions.
+pub trait WorkspaceProvider: Send + Sync {
+    fn name(&self) -> &str;
+    fn kind(&self) -> &'static str;
+    fn caps(&self) -> ProviderCaps;
+    fn default_cwd(&self) -> Option<&Path> {
+        None
     }
 
-    /// Default working directory inside the workspace, if it differs from the host cwd.
-    pub fn default_cwd(&self) -> Option<&Path> {
-        match self {
-            Self::Local => None,
-            Self::Agentvm(_) => Some(Path::new("/home/dev/work")),
-        }
+    fn list(&self) -> BoxFuture<'_, Result<Vec<WorkspaceInfo>, String>>;
+    fn create(&self, req: CreateWorkspace) -> BoxFuture<'_, Result<WorkspaceInfo, String>>;
+    fn fork(&self, src_id: &str, new_id: &str) -> BoxFuture<'_, Result<WorkspaceInfo, String>>;
+    fn park(&self, id: &str) -> BoxFuture<'_, Result<(), String>>;
+    fn remove(&self, id: &str) -> BoxFuture<'_, Result<(), String>>;
+    fn open(
+        &self,
+        id: &str,
+        initial_checkpoint: Option<WorkspaceCheckpoint>,
+    ) -> Result<Arc<dyn Workspace>, String>;
+}
+
+/// Built-in local host provider (always registered as `"local"`).
+pub struct LocalProvider;
+
+impl WorkspaceProvider for LocalProvider {
+    fn name(&self) -> &str {
+        "local"
+    }
+
+    fn kind(&self) -> &'static str {
+        "local"
+    }
+
+    fn caps(&self) -> ProviderCaps {
+        ProviderCaps::default()
+    }
+
+    fn list(&self) -> BoxFuture<'_, Result<Vec<WorkspaceInfo>, String>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
+    fn create(&self, _req: CreateWorkspace) -> BoxFuture<'_, Result<WorkspaceInfo, String>> {
+        Box::pin(async { Err("local provider does not support creating workspaces".into()) })
+    }
+
+    fn fork(&self, _src_id: &str, _new_id: &str) -> BoxFuture<'_, Result<WorkspaceInfo, String>> {
+        Box::pin(async { Err("local provider does not support forking workspaces".into()) })
+    }
+
+    fn park(&self, _id: &str) -> BoxFuture<'_, Result<(), String>> {
+        Box::pin(async { Err("local provider does not support parking workspaces".into()) })
+    }
+
+    fn remove(&self, _id: &str) -> BoxFuture<'_, Result<(), String>> {
+        Box::pin(async { Err("local provider does not support removing workspaces".into()) })
+    }
+
+    fn open(
+        &self,
+        _id: &str,
+        _initial_checkpoint: Option<WorkspaceCheckpoint>,
+    ) -> Result<Arc<dyn Workspace>, String> {
+        Ok(Arc::new(LocalWorkspace))
     }
 }
 
-pub fn build(
-    cfg: Option<&WorkspaceConfig>,
-    default_ssh_program: &str,
-    initial_checkpoint: Option<WorkspaceCheckpoint>,
-) -> Arc<dyn Workspace> {
-    match cfg {
-        None | Some(WorkspaceConfig::Local) => Arc::new(LocalWorkspace),
-        Some(WorkspaceConfig::Agentvm(vm_cfg)) => {
-            let mut vm_cfg = vm_cfg.clone();
-            if vm_cfg.ssh_program.is_empty() {
-                vm_cfg.ssh_program = default_ssh_program.to_owned();
+/// Registry of workspace providers owned by the hub (or headless runner).
+pub struct WorkspaceRegistry {
+    providers: BTreeMap<String, Arc<dyn WorkspaceProvider>>,
+}
+
+impl Default for WorkspaceRegistry {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl WorkspaceRegistry {
+    pub fn new() -> Self {
+        let mut providers: BTreeMap<String, Arc<dyn WorkspaceProvider>> = BTreeMap::new();
+        providers.insert("local".into(), Arc::new(LocalProvider));
+        Self { providers }
+    }
+
+    pub fn from_config(
+        configs: &BTreeMap<String, ProviderConfig>,
+        default_ssh_program: &str,
+    ) -> Self {
+        let mut reg = Self::new();
+        for (name, pcfg) in configs {
+            match pcfg {
+                ProviderConfig::Local => {}
+                ProviderConfig::Agentvm(vm_cfg) => {
+                    let mut vm_cfg = vm_cfg.clone();
+                    if vm_cfg.ssh_program.is_empty() {
+                        vm_cfg.ssh_program = default_ssh_program.to_owned();
+                    }
+                    reg.register(Arc::new(agentvm::AgentVmProvider::new(name.clone(), vm_cfg)));
+                }
             }
-            Arc::new(agentvm::AgentVmWorkspace::new(vm_cfg, initial_checkpoint))
         }
+        reg
+    }
+
+    pub fn register(&mut self, provider: Arc<dyn WorkspaceProvider>) {
+        self.providers.insert(provider.name().to_owned(), provider);
+    }
+
+    pub fn get(&self, name: &str) -> Option<&Arc<dyn WorkspaceProvider>> {
+        self.providers.get(name)
+    }
+
+    pub fn has_remote_providers(&self) -> bool {
+        self.providers.values().any(|p| p.kind() != "local")
+    }
+
+    pub fn default_cwd(&self, provider: &str) -> Option<&Path> {
+        self.providers.get(provider).and_then(|p| p.default_cwd())
+    }
+
+    pub fn open(
+        &self,
+        ws_ref: Option<&WorkspaceRef>,
+        initial_checkpoint: Option<WorkspaceCheckpoint>,
+    ) -> Result<Arc<dyn Workspace>, String> {
+        let Some(ws_ref) = ws_ref else {
+            return Ok(Arc::new(LocalWorkspace));
+        };
+        if ws_ref.provider == "local" {
+            return Ok(Arc::new(LocalWorkspace));
+        }
+        let provider = self
+            .providers
+            .get(&ws_ref.provider)
+            .ok_or_else(|| format!("unknown workspace provider '{}'", ws_ref.provider))?;
+        provider.open(&ws_ref.id, initial_checkpoint)
+    }
+
+    pub async fn list_all(&self) -> Vec<ProviderSummary> {
+        let mut ordered: Vec<&Arc<dyn WorkspaceProvider>> = Vec::with_capacity(self.providers.len());
+        if let Some(local) = self.providers.get("local") {
+            ordered.push(local);
+        }
+        for (name, p) in &self.providers {
+            if name != "local" {
+                ordered.push(p);
+            }
+        }
+
+        let futs = ordered.into_iter().map(|p| async move {
+            let caps = p.caps();
+            let (workspaces, error) = if caps.can_list {
+                match p.list().await {
+                    Ok(ws) => (ws, None),
+                    Err(e) => (Vec::new(), Some(e)),
+                }
+            } else {
+                (Vec::new(), None)
+            };
+            ProviderSummary {
+                name: p.name().to_owned(),
+                kind: p.kind().to_owned(),
+                caps,
+                default_cwd: p.default_cwd().map(|d| d.display().to_string()),
+                workspaces,
+                error,
+            }
+        });
+        join_all(futs).await
+    }
+
+    pub async fn create(&self, provider: &str, req: CreateWorkspace) -> Result<WorkspaceInfo, String> {
+        let p = self
+            .providers
+            .get(provider)
+            .ok_or_else(|| format!("unknown workspace provider '{provider}'"))?;
+        p.create(req).await
+    }
+
+    pub async fn fork(
+        &self,
+        provider: &str,
+        src_id: &str,
+        new_id: &str,
+    ) -> Result<WorkspaceInfo, String> {
+        let p = self
+            .providers
+            .get(provider)
+            .ok_or_else(|| format!("unknown workspace provider '{provider}'"))?;
+        p.fork(src_id, new_id).await
+    }
+
+    pub async fn park(&self, provider: &str, id: &str) -> Result<(), String> {
+        let p = self
+            .providers
+            .get(provider)
+            .ok_or_else(|| format!("unknown workspace provider '{provider}'"))?;
+        p.park(id).await
+    }
+
+    pub async fn remove(&self, provider: &str, id: &str) -> Result<(), String> {
+        let p = self
+            .providers
+            .get(provider)
+            .ok_or_else(|| format!("unknown workspace provider '{provider}'"))?;
+        p.remove(id).await
     }
 }
 
 pub fn apply_vm_args(
-    workspace: &mut Option<WorkspaceConfig>,
+    providers: &mut BTreeMap<String, ProviderConfig>,
+    default_workspace: &mut Option<WorkspaceRef>,
     default_ssh_program: &str,
     vm: &crate::cli::VmArgs,
 ) {
-    let Some(branch) = &vm.vm_branch else {
+    let Some(id) = &vm.vm_branch else {
         return;
     };
-    let mut cfg = match workspace.take() {
-        Some(WorkspaceConfig::Agentvm(existing)) => existing,
-        _ => agentvm::AgentVmConfig::default(),
+    let existing = providers
+        .iter()
+        .find_map(|(name, cfg)| matches!(cfg, ProviderConfig::Agentvm(_)).then(|| name.clone()));
+    let provider_name = match existing {
+        Some(name) if vm.vm_workers.is_empty() && vm.vm_provider_cmd.is_none() => name,
+        _ => "vm".to_owned(),
     };
-    cfg.branch = branch.clone();
-    cfg.ssh_program = default_ssh_program.to_owned();
+    let mut cfg = match providers.get(&provider_name) {
+        Some(ProviderConfig::Agentvm(existing)) => existing.clone(),
+        _ => agentvm::AgentVmProviderConfig::default(),
+    };
+    if cfg.ssh_program.is_empty() {
+        cfg.ssh_program = default_ssh_program.to_owned();
+    }
     if !vm.vm_workers.is_empty() {
         cfg.workers = vm.vm_workers.clone();
     }
@@ -87,7 +336,12 @@ pub fn apply_vm_args(
     if let Some(provider_cmd) = &vm.vm_provider_cmd {
         cfg.worker_provider_cmd = Some(provider_cmd.clone());
     }
-    *workspace = Some(WorkspaceConfig::Agentvm(cfg));
+    providers.insert(provider_name.clone(), ProviderConfig::Agentvm(cfg));
+    *default_workspace = Some(WorkspaceRef {
+        provider: provider_name,
+        id: id.clone(),
+        cwd: None,
+    });
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -109,10 +363,10 @@ impl CheckpointTier {
 /// Durable snapshot checkpoint recorded in the `rdsh` session trace.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorkspaceCheckpoint {
-    pub branch: String,
+    pub workspace_id: String,
     pub snapshot_id: String,
     pub tier: String,
-    pub worker: String,
+    pub node: String,
 }
 
 #[derive(Clone, Debug)]
@@ -134,7 +388,7 @@ pub trait Workspace: Send + Sync {
         false
     }
 
-    /// OS label reported in runtime context (`linux` for microVMs, host OS for local).
+    /// OS label reported in runtime context (`linux` for remote containers/VMs, host OS for local).
     fn platform(&self) -> &'static str {
         std::env::consts::OS
     }
@@ -159,7 +413,7 @@ pub trait Workspace: Send + Sync {
         content: &'a str,
     ) -> BoxFuture<'a, Result<String, String>>;
 
-    /// Returns `(message, optional_edit_line)` so structured UI metadata stays intact on remote VMs.
+    /// Returns `(message, optional_edit_line)` so structured UI metadata stays intact on remote workspaces.
     fn edit_file<'a>(
         &'a self,
         cwd: &'a Path,
@@ -213,7 +467,7 @@ pub trait Workspace: Send + Sync {
         Box::pin(async { Err("remote jobs not supported on local workspace".into()) })
     }
 
-    /// Triggers a durable checkpoint (e.g. Kopia S3 push) at clean turn boundaries.
+    /// Triggers a durable checkpoint at clean turn boundaries.
     fn checkpoint<'a>(
         &'a self,
         _tier: CheckpointTier,
@@ -222,7 +476,7 @@ pub trait Workspace: Send + Sync {
         Box::pin(async { Ok(None) })
     }
 
-    /// Returns any newly landed checkpoint (e.g. from an async spot-preemption flush) to record in trace.
+    /// Returns any newly landed checkpoint (e.g. from an async preemption flush) to record in trace.
     fn take_pending_checkpoint(&self) -> Option<WorkspaceCheckpoint> {
         None
     }

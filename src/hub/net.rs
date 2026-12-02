@@ -328,8 +328,7 @@ pub async fn ensure_server(socket: &Path, exe: &Path) -> Result<()> {
     ensure_server_with_args(socket, exe, &[]).await
 }
 
-/// Like [`ensure_server`], forwarding additional CLI arguments (e.g. `--vm`, `--vm-worker`)
-/// to `rdsh serve`.
+/// Like [`ensure_server`], forwarding additional CLI arguments to `rdsh serve`.
 pub async fn ensure_server_with_args(socket: &Path, exe: &Path, extra_args: &[String]) -> Result<()> {
     if UnixStream::connect(socket).await.is_ok() {
         return Ok(());
@@ -443,11 +442,11 @@ mod tests {
         let d = dir.clone();
         let factory: Factory = Arc::new(move |kind| {
             let cwd = match &kind {
-                OpenKind::New(Some(c)) => c.clone(),
+                OpenKind::New { cwd: Some(c), .. } => c.clone(),
                 _ => d.clone(),
             };
             let id = format!("t{}", n.fetch_add(1, Ordering::SeqCst) + 1);
-            let t = trace::Trace::create(&d, &id, "scripted", &cwd, None)?;
+            let t = trace::Trace::create(&d, &id, "scripted", &cwd, None, None)?;
             let mut reg = tools::builtin();
             let jobs = with_jobs.then(|| {
                 let j = tools::jobs::Jobs::new(d.join("jobs").join(&id));
@@ -519,7 +518,7 @@ mod tests {
             other => panic!("expected Hello, got {other:?}"),
         }
 
-        tx.send(Request::New { cwd: None }).unwrap();
+        tx.send(Request::New { cwd: None, workspace: None }).unwrap();
         let Notice::Opened { snapshot } = next_notice(&mut rx).await else { panic!("opened") };
         tx.send(Request::Send {
             session_id: snapshot.session_id.clone(),
@@ -576,7 +575,7 @@ mod tests {
         wait_socket(&socket).await;
 
         let (tx, mut rx) = connect_socket(&socket).await.unwrap();
-        tx.send(Request::New { cwd: None }).unwrap();
+        tx.send(Request::New { cwd: None, workspace: None }).unwrap();
         let Notice::Opened { snapshot } = next_notice(&mut rx).await else { panic!("opened") };
         tx.send(Request::Send {
             session_id: snapshot.session_id.clone(),
